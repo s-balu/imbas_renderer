@@ -282,7 +282,7 @@ ffmpeg -framerate 24 -i frames.%04d.png -c:v libx264 -pix_fmt yuv420p rotation.m
 | `render_image.c` | Main entry point and render loop — configuration, orchestration, rotation/zoom logic |
 | `args.c` | CLI argument struct (`cli_args_t`), defaults, and parser |
 | `config.c` | YAML configuration file loader; merges into `cli_args_t` |
-| `load_particles.c` | Snapshot header reading, particle I/O, and velocity interpolation |
+| `load_particles.c` | Snapshot header reading, particle I/O, and snapshot interpolation |
 | `compute_smoothing.c` | Adaptive smoothing length computation; wraps the `KERNEL_SMOOTHING` ifdef |
 | `postprocess.c` | Per-frame density map post-processing: noise floor zeroing and CIC hole inpainting |
 | `io.c` | Low-level HDF5 and Gadget binary snapshot reader |
@@ -414,76 +414,38 @@ for i, snap in enumerate(snapshots):
     ])
 ```
 
-**Fixing positional jumps — velocity interpolation**
+**Fixing positional jumps — interpolate between snapshots**
 
-The `-interp_frac` flag shifts particle positions forward by a fraction of the snapshot interval using the velocity field stored in the HDF5 file. This generates smooth sub-frame transitions without reading a second snapshot.
+Interpolation requires two different HDF5 snapshots, supplied as `snap_a` and
+`snap_b`. Particles are matched by ID and their endpoint positions determine
+motion. `interp_frac` selects a position between those snapshots: 0 gives A,
+1 gives B, and 0.5 gives the midpoint.
 
 ```bash
-# Single interpolated frame: half-way between snapshot_122 and snapshot_123
-./render_image -input snapshot_122 -output frame_half \
-    -isHDF5 -xc 56.18 -yc 43.35 -zc 49.13 -lbox 0.5 \
+./imbas_renderer -snap_a snapshot_122 -snap_b snapshot_123 \
+    -output frame_half -isHDF5 \
+    -xc 56.18 -yc 43.35 -zc 49.13 -lbox 0.5 \
     -dark_matter -colormap magma \
     -no_auto_levels -vmin 0.1 -vmax 3.5 \
-    -interp_frac 0.5 -snap_dt 0.05 -itmax 1
+    -interp_frac 0.5 -itmax 1
 ```
 
 | Flag | Description |
 |------|-------------|
-| `-interp_frac <f>` | Shift positions by `f × snap_dt × velocity`; f ∈ [0,1] |
-| `-snap_dt <val>` | Time interval between snapshots in simulation units |
+| `-snap_a <root>` | First snapshot, at t=0 |
+| `-snap_b <root>` | Second snapshot, at t=1 |
+| `-interp_frac <f>` | Interpolation parameter in [0,1] |
 
-If `-snap_dt` is omitted, velocities are used as raw offsets scaled only by `interp_frac` — useful for exploring the velocity field visually.
-
-**Generating a full interpolated sequence between two snapshots:**
+Generate a sequence including both endpoints with `-itmax N`:
 
 ```bash
-N=10
-for i in $(seq 0 $N); do
-    FRAC=$(python3 -c "print($i / $N)")
-    ./render_image -input snapshot_122 \
-        -output "interp_${i}" \
-        -isHDF5 -xc 56.18 -yc 43.35 -zc 49.13 -lbox 0.5 \
-        -dark_matter -colormap magma \
-        -no_auto_levels -vmin 0.1 -vmax 3.5 \
-        -interp_frac "$FRAC" -snap_dt 0.05 -itmax 1
-done
+./imbas_renderer -snap_a snapshot_122 -snap_b snapshot_123 \
+    -output frames/interp -isHDF5 \
+    -xc 56.18 -yc 43.35 -zc 49.13 -lbox 0.5 \
+    -dark_matter -colormap magma -itmax 11 -lock_levels
 ```
 
-**Full pipeline — combining both fixes in the notebook:**
-
-```python
-snapshots = [f"snapshot_{i:03d}" for i in range(100, 130)]
-n_interp   = 10       # sub-frames between each snapshot pair
-global_vmin = 0.1     # determined from the probe pass above
-global_vmax = 3.5
-
-frame = 0
-for snap in snapshots:
-    for i in range(n_interp):
-        frac = i / n_interp
-        subprocess.run([
-            "./render_image", "-input", snap,
-            "-output", f"movie_{frame:05d}",
-            "-isHDF5", "-xc", "56.18", "-yc", "43.35", "-zc", "49.13",
-            "-lbox", "0.5", "-dark_matter", "-colormap", "magma",
-            "-no_auto_levels",
-            "-vmin", str(global_vmin), "-vmax", str(global_vmax),
-            "-interp_frac", str(frac), "-snap_dt", "0.05",
-            "-itmax", "1"
-        ])
-        frame += 1
-
-# Assemble with ffmpeg
-subprocess.run([
-    "ffmpeg", "-y", "-framerate", "24",
-    "-i", "movie_%05d.0000.png",
-    "-c:v", "libx264", "-pix_fmt", "yuv420p",
-    "simulation.mp4"
-])
-```
-
-This produces a movie with `n_snapshots × n_interp` frames. Particles move smoothly between outputs; brightness is consistent across the full sequence.
-
-**Limitations of velocity interpolation**
-
-The interpolation is first-order (straight-line motion), which is accurate for small `interp_frac` values but breaks down near strong interactions or mergers where the velocity field changes rapidly within a snapshot interval. For cosmological dark matter simulations with `n_interp = 10` the result is visually seamless. Reduce `n_interp` or increase `snap_dt` if you see unphysical particle trajectories.
+A normal render uses `-input` without interpolation options. Requesting
+`-interp_frac`, including an explicit value of 0, without both snapshot paths
+is an error. Single-snapshot velocity extrapolation and `-snap_dt` have been
+removed. Snapshot-based interpolation does not require velocity datasets.

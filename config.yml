@@ -11,7 +11,6 @@ snap_b:      /Users/00075868/Currentwork/HiSURFS/HiSURFS-6pt25_0093/HiSURFS-6pt2
 output:      /Users/00075868/Currentwork/HiSURFS/frames/interp
 isHDF5:      true
 gas: true
-snap_dt:     0.0024
 itmax:       8          # t = 0, 1/23, 2/23, ..., 1
 lock_levels: true
 
@@ -105,7 +104,6 @@ auto_pct_hi: 0.999
 #ngrid_z: 128
 
 # ---------------------------------------------------------------------------
-# Time interpolation  (sub-snapshot frames using stored velocities)
+# Time interpolation  (requires snap_a and snap_b)
 # ---------------------------------------------------------------------------
-#interp_frac: 0.0   # 0 = snapshot positions; 1 = one full interval ahead
-#snap_dt:     0.05  # snapshot time interval in simulation units
+#interp_frac: 0.0   # 0 = snap_a positions; 1 = snap_b positions

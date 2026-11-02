@@ -5,8 +5,7 @@
  *
  *   load_particles_hermite()   — 2-snapshot Hermite, finite-difference tangents.
  *                                Tangent = (xB - xA), periodically wrapped.
- *                                Particles matched by array index (assumes
- *                                same ordering in both snapshots).
+ *                                Particles matched by 64-bit ParticleID.
  *
  *   load_particles_hermite3()  — 3-snapshot Catmull-Rom Hermite.
  *                                Reads snap_prev, snap_a (middle), snap_b.
@@ -47,7 +46,7 @@ int load_snapshot_header(cli_args_t      *cfg,
                          int             *isDistributed_out);
 
 /* ------------------------------------------------------------------ */
-/* Single-snapshot path (legacy, linear extrapolation via velocity)    */
+/* Single-snapshot read (no interpolation)    */
 /* ------------------------------------------------------------------ */
 
 int load_particles(const cli_args_t      *cfg,
@@ -60,7 +59,7 @@ int load_particles(const cli_args_t      *cfg,
                    uint64_t             *NumPartRead_out);
 
 /* ------------------------------------------------------------------ */
-/* Two-snapshot Hermite (index-matched, finite-difference tangents)    */
+/* Two-snapshot Hermite (ID-matched, finite-difference tangents)    */
 /* ------------------------------------------------------------------ */
 
 int load_particles_hermite(const cli_args_t      *cfg,

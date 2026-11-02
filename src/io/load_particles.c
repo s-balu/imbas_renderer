@@ -4,8 +4,8 @@
  *
  * Contains:
  *   load_snapshot_header()      — filename resolution, header read, boxunits scaling
- *   load_particles()            — single-snapshot read + linear extrapolation (legacy)
- *   load_particles_hermite()    — 2-snapshot cubic Hermite, index-matched,
+ *   load_particles()            — single-snapshot read (no interpolation)
+ *   load_particles_hermite()    — 2-snapshot cubic Hermite, ID-matched,
  *                                 finite-difference tangents, periodic wrapping
  *   load_particles_hermite3()   — 3 or 4-snapshot Catmull-Rom Hermite, ID-matched
  *                                 via radix sort, periodic wrapping
@@ -76,25 +76,6 @@ static int alloc_particle_arrays(uint64_t n,
         fprintf(stderr, "load_particles: malloc failed for position arrays\n");
         free(*x); free(*y); free(*z); free(*ptype);
         *x = *y = *z = NULL; *ptype = NULL;
-        return -1;
-    }
-    return 0;
-}
-
-static int alloc_velocity_arrays(uint64_t n,
-                                 float **vx, float **vy, float **vz)
-{
-    if (n > SIZE_MAX / sizeof(float)) {
-        fprintf(stderr, "load_particles: velocity array size overflow\n");
-        return -1;
-    }
-    *vx = (float *)malloc(sizeof(float) * (size_t)n);
-    *vy = (float *)malloc(sizeof(float) * n);
-    *vz = (float *)malloc(sizeof(float) * n);
-    if (!*vx || !*vy || !*vz) {
-        fprintf(stderr, "load_particles: malloc failed for velocity arrays\n");
-        free(*vx); free(*vy); free(*vz);
-        *vx = *vy = *vz = NULL;
         return -1;
     }
     return 0;
@@ -328,7 +309,8 @@ int load_snapshot_header(cli_args_t      *cfg,
                          char            *filename_out,
                          int             *isDistributed_out)
 {
-    const char *root = hermite_mode(cfg) ? cfg->snap_a : cfg->file_root;
+    const char *root = (hermite_mode(cfg) || hermite3_mode(cfg))
+                     ? cfg->snap_a : cfg->file_root;
     check_input_filenames(filename_out, root, cfg->isHDF5, isDistributed_out);
 
     if (ThisTask == 0) {
@@ -363,7 +345,7 @@ int load_snapshot_header(cli_args_t      *cfg,
         fprintf(stdout, "Number of particle types in file: %d\n",
                 header->num_types);
         for (int i = 0; i < (int)(sizeof(int) * 8); i++) {
-            if (cfg->ptype_mask != -1 && !(cfg->ptype_mask & (1 << i)))
+            if (cfg->ptype_mask != -1 && !((unsigned)cfg->ptype_mask & (1U << i)))
                 continue;
             if (i >= header->num_types || header->nall[i] == 0)
                 fprintf(stdout,
@@ -391,7 +373,7 @@ int load_snapshot_header(cli_args_t      *cfg,
 }
 
 /* ================================================================== */
-/* load_particles — single-snapshot, linear extrapolation (legacy)     */
+/* load_particles — single-snapshot read                              */
 /* ================================================================== */
 
 int load_particles(const cli_args_t      *cfg,
@@ -403,21 +385,16 @@ int load_particles(const cli_args_t      *cfg,
                    int                  **ptype,
                    uint64_t             *NumPartRead_out)
 {
+    if (cfg->interp_frac_set || cfg->interp_frac != 0.0f) {
+        fprintf(stderr, "Error: single-snapshot interpolation is unavailable; use snap_a and snap_b\n");
+        return -1;
+    }
     uint64_t NumPart;
     if (count_header_particles(header, &NumPart) != 0) return -1;
     if (NumPart > SIZE_MAX / sizeof(id_index_t)) return -1;
 
     if (alloc_particle_arrays(NumPart, x, y, z, ptype) != 0)
         return -1;
-
-    int do_interp = (cfg->interp_frac != 0.0f && cfg->isHDF5);
-    float *vx = NULL, *vy = NULL, *vz = NULL;
-    if (do_interp) {
-        if (alloc_velocity_arrays(NumPart, &vx, &vy, &vz) != 0) {
-            free(*x); free(*y); free(*z); free(*ptype);
-            return -1;
-        }
-    }
 
     if (ThisTask == 0) { fprintf(stdout, "Reading particles...\n"); fflush(stdout); }
 
@@ -434,25 +411,11 @@ int load_particles(const cli_args_t      *cfg,
             NumPart, *NumPartRead_out);
     fflush(stdout);
 
-    if (do_interp) {
-        float scale = (cfg->snap_dt > 0.0f)
-                    ? cfg->interp_frac * cfg->snap_dt
-                    : cfg->interp_frac;
-        fprintf(stdout, "Linear interpolation: frac=%.4f  dt=%.4g  scale=%.4g\n",
-                cfg->interp_frac, cfg->snap_dt, scale);
-        fflush(stdout);
-        for (uint64_t k = 0; k < *NumPartRead_out; k++) {
-            (*x)[k] += scale * vx[k];
-            (*y)[k] += scale * vy[k];
-            (*z)[k] += scale * vz[k];
-        }
-        free(vx); free(vy); free(vz);
-    }
     return 0;
 }
 
 /* ================================================================== */
-/* load_particles_hermite — 2-snapshot, index-matched                  */
+/* load_particles_hermite — 2-snapshot, ID-matched                  */
 /* ================================================================== */
 
 int load_particles_hermite(const cli_args_t      *cfg,
@@ -469,30 +432,19 @@ int load_particles_hermite(const cli_args_t      *cfg,
 
     float *xA = NULL, *yA = NULL, *zA = NULL;
     float *xB = NULL, *yB = NULL, *zB = NULL;
-    float *vxA = NULL, *vyA = NULL, *vzA = NULL;
-    float *vxB = NULL, *vyB = NULL, *vzB = NULL;
     int   *ptA = NULL, *ptB = NULL;
 
     if (alloc_particle_arrays(NumPart, &xA, &yA, &zA, &ptA) != 0) return -1;
-    if (alloc_velocity_arrays(NumPart, &vxA, &vyA, &vzA) != 0) {
-        free(xA); free(yA); free(zA); free(ptA); return -1;
-    }
     if (alloc_particle_arrays(NumPart, &xB, &yB, &zB, &ptB) != 0) {
         free(xA); free(yA); free(zA); free(ptA);
-        free(vxA); free(vyA); free(vzA); return -1;
-    }
-    if (alloc_velocity_arrays(NumPart, &vxB, &vyB, &vzB) != 0) {
-        free(xA); free(yA); free(zA); free(ptA);
-        free(vxA); free(vyA); free(vzA);
-        free(xB); free(yB); free(zB); free(ptB); return -1;
+        return -1;
     }
     if (alloc_particle_arrays(NumPart, x, y, z, ptype) != 0) {
         free(xA); free(yA); free(zA); free(ptA);
-        free(vxA); free(vyA); free(vzA);
         free(xB); free(yB); free(zB); free(ptB); return -1;
     }
     // First read snapshot A
-    uint64_t nReadA = 0, nReadB = 0;
+    uint64_t nReadA = 0;
 
     uint64_t *idA = (uint64_t *)malloc(sizeof(uint64_t) * NumPart);
     if (!idA) {
@@ -615,9 +567,7 @@ int load_particles_hermite(const cli_args_t      *cfg,
     }
 
     free(xA);  free(yA);  free(zA);  free(ptA);
-    free(vxA); free(vyA); free(vzA);
     free(xB);  free(yB);  free(zB);  free(ptB);
-    free(vxB); free(vyB); free(vzB);
     sim_info_free(&headerB);
     return 0;
 }
@@ -872,8 +822,7 @@ int load_particles_hermite3(const cli_args_t      *cfg,
     /* ----------------------------------------------------------------
      * Step 5: Compute Catmull-Rom tangents
      *
-     * We reuse the vxA/vyA/vzA and vxB/vyB/vzB names conceptually;
-     * to avoid extra allocations we compute tangents into xP/yP/zP
+     * To avoid extra allocations we compute tangents into xP/yP/zP
      * (m0, tangent at A) and xN/yN/zN (m1, tangent at B) in-place,
      * overwriting the raw positions which are no longer needed after
      * this point.

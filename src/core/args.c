@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdint.h>
 
 #include "args.h"
 #include "colormap.h"
@@ -80,6 +81,12 @@ int parse_args(int argc, char *argv[], cli_args_t *args)
 {
     int i = 1;
     while (i < argc) {
+        if ((strcmp(argv[i], "-snap_a") == 0 || strcmp(argv[i], "-snap_b") == 0 ||
+             strcmp(argv[i], "-snap_prev") == 0 || strcmp(argv[i], "-snap_next") == 0) &&
+            i + 1 >= argc) {
+            fprintf(stderr, "Error: %s requires a snapshot path\n", argv[i]);
+            return -1;
+        }
 
         /* ---- Config file ---- */
         if (strcmp(argv[i], "-config") == 0)
@@ -208,10 +215,18 @@ int parse_args(int argc, char *argv[], cli_args_t *args)
             args->fast_smooth = 1;
 
         /* ---- Time interpolation ---- */
-        else if (strcmp(argv[i], "-interp_frac") == 0)
+        else if (strcmp(argv[i], "-interp_frac") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Error: -interp_frac requires a value\n");
+                return -1;
+            }
             args->interp_frac = (float)atof(argv[++i]);
-        else if (strcmp(argv[i], "-snap_dt") == 0)
-            args->snap_dt = (float)atof(argv[++i]);
+            args->interp_frac_set = 1;
+        }
+        else if (strcmp(argv[i], "-snap_dt") == 0) {
+            fprintf(stderr, "Error: -snap_dt is no longer supported; interpolation requires -snap_a and -snap_b\n");
+            return -1;
+        }
 
         /* ---- 3-D grid ---- */
         else if (strcmp(argv[i], "-ngrid_z") == 0)
@@ -224,4 +239,27 @@ int parse_args(int argc, char *argv[], cli_args_t *args)
     }
 
     return 0;
+}
+
+const char *interpolation_error(const cli_args_t *args)
+{
+    int requested = args->interp_frac_set || args->interp_frac != 0.0f ||
+                    args->snap_a[0] || args->snap_b[0] ||
+                    args->snap_prev[0] || args->snap_next[0];
+    if (!requested) return NULL;
+    if (!args->snap_a[0] || !args->snap_b[0])
+        return "interpolation requires at least two snapshots: set both -snap_a and -snap_b";
+    if (strcmp(args->snap_a, args->snap_b) == 0)
+        return "interpolation requires two different snapshots for -snap_a and -snap_b";
+    if (!args->isHDF5)
+        return "snapshot interpolation requires HDF5 input (-isHDF5)";
+    /* Check IEEE float bits: -ffast-math can optimize isfinite() away. */
+    uint32_t frac_bits;
+    memcpy(&frac_bits, &args->interp_frac, sizeof(frac_bits));
+    if ((frac_bits & UINT32_C(0x7f800000)) == UINT32_C(0x7f800000) ||
+        args->interp_frac < 0.0f || args->interp_frac > 1.0f)
+        return "interp_frac must be in [0,1]";
+    if (args->snap_next[0] && !args->snap_prev[0])
+        return "snap_next requires snap_prev for Catmull-Rom interpolation";
+    return NULL;
 }

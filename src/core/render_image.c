@@ -110,8 +110,9 @@ static void print_usage(const char *prog)
         "  [-auto_pct_hi <val>]    High clip percentile 0-1 (default 0.999)\n"
         "\n"
         "Time interpolation:\n"
-        "  [-interp_frac <f>]      Shift positions by f*snap_dt*velocity\n"
-        "  [-snap_dt <val>]        Snapshot interval in simulation time units\n"
+        "  [-snap_a <file>]        First HDF5 snapshot (t=0)\n"
+        "  [-snap_b <file>]        Second HDF5 snapshot (t=1)\n"
+        "  [-interp_frac <f>]      Interpolate between snap_a and snap_b, 0<=f<=1\n"
         "\n"
         "Kernel smoothing (requires -DKERNEL_SMOOTHING):\n"
         "  [-num_ngb <N>]          Neighbours for h estimate (default 32)\n"
@@ -160,10 +161,21 @@ int main(int argc, char *argv[])
         }
     }
     /* If yes, load in the parameters */
-    if (cfg.config_path[0])
-        load_yaml_config(cfg.config_path, &cfg);   /* YAML baseline */
-    /* Parse command line arguments, if any have been passed in */
-    parse_args(argc, argv, &cfg);                  /* CLI wins      */
+    if ((cfg.config_path[0] && load_yaml_config(cfg.config_path, &cfg) != 0) ||
+        parse_args(argc, argv, &cfg) != 0) {
+#ifdef ENABLE_MPI
+        MPI_Finalize();
+#endif
+        return 1;
+    }
+    const char *interp_error = interpolation_error(&cfg);
+    if (interp_error) {
+        if (ThisTask == 0) fprintf(stderr, "Error: %s\n", interp_error);
+#ifdef ENABLE_MPI
+        MPI_Finalize();
+#endif
+        return 1;
+    }
 
     /* Load snapshot header */
     struct sim_info header;
@@ -188,29 +200,19 @@ int main(int argc, char *argv[])
     float *x = NULL, *y = NULL, *z = NULL;
     int   *ptype = NULL;
 
-    if (hermite_mode(&cfg)) {
-        /*
-         * Two-snapshot Hermite interpolation.
-         * snap_a and snap_b are set in the YAML file.
-         * interp_frac is the parameter t in [0,1]:
-         *   t=0 → exact snapshot A positions
-         *   t=1 → exact snapshot B positions
-         *   0<t<1 → smooth cubic interpolation between them
-         *
-         * With -itmax N the render loop generates N evenly-spaced
-         * frames: t = 0, 1/(N-1), 2/(N-1), ..., 1.
-         * With -interp_frac f a single frame at t=f is produced.
-         */
-        if (load_particles_hermite(&cfg, &header,
-                                   &x, &y, &z, &ptype,
-                                   &NumPartRead) != 0) {
+    if (hermite_mode(&cfg) || hermite3_mode(&cfg)) {
+        /* Dispatch to the requested snapshot-based interpolation mode. */
+        int status = hermite3_mode(&cfg)
+                   ? load_particles_hermite3(&cfg, &header, &x, &y, &z, &ptype, &NumPartRead)
+                   : load_particles_hermite(&cfg, &header, &x, &y, &z, &ptype, &NumPartRead);
+        if (status != 0) {
 #ifdef ENABLE_MPI
             MPI_Finalize();
 #endif
             return 1;
         }
     } else {
-        /* Single-snapshot path — behaviour unchanged */
+        /* Single-snapshot render without interpolation. */
         if (load_particles(&cfg, &header, filename,
                            &x, &y, &z, &ptype, &NumPartRead) != 0) {
 #ifdef ENABLE_MPI
@@ -298,16 +300,8 @@ int main(int argc, char *argv[])
         memset(data,        0, IMAGE_DIMENSIONX * IMAGE_DIMENSIONY * sizeof(float));
         memset(global_data, 0, IMAGE_DIMENSIONX * IMAGE_DIMENSIONY * sizeof(float));
         
-        /*
-         * For Hermite sequences driven by -itmax N:
-         * override interp_frac per frame inside the render loop.
-         *
-         * Add this at the TOP of the for (int iter = 0; ...) loop body,
-         * before the rotate_particles() call:
-         */
-        
-        /* Inside render loop, before rotate_particles(): */
-        if (hermite_mode(&cfg) && cfg.itmax > 1) {
+        /* Sample the interpolation parameter uniformly across the sequence. */
+        if ((hermite_mode(&cfg) || hermite3_mode(&cfg)) && cfg.itmax > 1) {
             /*
              * Recompute interpolated positions for this frame.
              * t advances uniformly from 0 at iter=0 to 1 at iter=itmax-1.
@@ -316,9 +310,10 @@ int main(int argc, char *argv[])
             ? (float)iter / (float)(cfg.itmax - 1)
             : 0.0f;
             
-            if (load_particles_hermite(&cfg, &header,
-                                       &x, &y, &z, &ptype,
-                                       &NumPartRead) != 0) {
+            int status = hermite3_mode(&cfg)
+                       ? load_particles_hermite3(&cfg, &header, &x, &y, &z, &ptype, &NumPartRead)
+                       : load_particles_hermite(&cfg, &header, &x, &y, &z, &ptype, &NumPartRead);
+            if (status != 0) {
                 fprintf(stderr, "Hermite load failed at frame %d\n", iter);
                 break;
             }

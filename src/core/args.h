@@ -19,7 +19,7 @@
  *                    difference at the right endpoint (4-snapshot mode).
  *
  *   hermite_mode()   snap_a + snap_b set (snap_prev empty)
- *                    → load_particles_hermite()    2-snapshot, index-matched
+ *                    → load_particles_hermite()    2-snapshot, ID-matched
  *
  *   (neither)        → load_particles()            single snapshot
  */
@@ -49,8 +49,7 @@ typedef struct {
      *   snap_next — snapshot after  snap_b  (tangent at right endpoint, optional)
      *               if omitted, a one-sided backward difference is used at snap_b
      *
-     * All four paths are YAML-only (paths are too long for convenient CLI use).
-     * snap_prev and snap_next can also be set via -snap_prev / -snap_next CLI flags.
+     * Paths may be supplied through YAML or the corresponding CLI flags.
      */
     char snap_prev[512];        /* snap_prev: path — snapshot before snap_a  */
     char snap_a[512];           /* snap_a:    path — first  snapshot (t=0)   */
@@ -84,7 +83,7 @@ typedef struct {
 
     /* ----- Time interpolation ----- */
     float interp_frac;          /* -interp_frac f  — parameter t in [0,1]          */
-    float snap_dt;              /* -snap_dt val    — legacy; ignored in Hermite3    */
+    int interp_frac_set;        /* explicit CLI/YAML request, including t=0 */
 
     /* ----- 3-D grid ----- */
     int ngrid_z;                /* -ngrid_z N */
@@ -98,6 +97,8 @@ typedef struct {
 void cli_args_default(cli_args_t *args);
 int  parse_args(int argc, char *argv[], cli_args_t *args);
 void apply_scene_preset(cli_args_t *args, const char *scene);
+/* Returns an error message for invalid interpolation settings, otherwise NULL. */
+const char *interpolation_error(const cli_args_t *args);
 
 /* ------------------------------------------------------------------ */
 /* Mode predicates                                                      */

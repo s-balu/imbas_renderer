@@ -55,6 +55,8 @@ static int yaml_bool(const char *val)
 /* apply_scene_preset() is defined (non-static) in args.c */
 void apply_scene_preset(cli_args_t *args, const char *scene);
 
+enum { CONFIG_OPTION_REMOVED = -2 };
+
 static int apply_kv(cli_args_t *args, const char *key, const char *val)
 {
     /* ---- I/O ---- */
@@ -167,8 +169,14 @@ static int apply_kv(cli_args_t *args, const char *key, const char *val)
     else if (strcmp(key, "fast_smooth") == 0) args->fast_smooth = yaml_bool(val);
 
     /* ---- Time interpolation ---- */
-    else if (strcmp(key, "interp_frac") == 0) args->interp_frac = (float)atof(val);
-    else if (strcmp(key, "snap_dt")     == 0) args->snap_dt     = (float)atof(val);
+    else if (strcmp(key, "interp_frac") == 0) {
+        args->interp_frac = (float)atof(val);
+        args->interp_frac_set = 1;
+    }
+    else if (strcmp(key, "snap_dt") == 0) {
+        fprintf(stderr, "config: snap_dt is no longer supported; interpolation requires snap_a and snap_b\n");
+        return CONFIG_OPTION_REMOVED;
+    }
 
     /* ---- 3-D grid ---- */
     else if (strcmp(key, "ngrid_z") == 0) args->ngrid_z = atoi(val);
@@ -230,10 +238,10 @@ int load_yaml_config(const char *path, cli_args_t *args)
                 snprintf(pending_key, sizeof(pending_key), "%s", val);
                 state = STATE_VALUE;
             } else if (state == STATE_VALUE) {
-                apply_kv(args, pending_key, val);
+                if (apply_kv(args, pending_key, val) == CONFIG_OPTION_REMOVED) ok = 0;
                 state = STATE_KEY;
             } else if (state == STATE_SEQ) {
-                apply_kv(args, pending_key, val);
+                if (apply_kv(args, pending_key, val) == CONFIG_OPTION_REMOVED) ok = 0;
             }
             break;
         }
