@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,14 +46,14 @@
 static float h_from_node_density(const kd_tree_t *tree, const float *q,
                                    int num_ngb, float eta)
 {
-    int ni = 0;
+    size_t ni = 0;
     const kd_node_t *nodes = tree->nodes;
-    int n_nodes = tree->n_nodes;
+    size_t n_nodes = tree->n_nodes;
 
     /* Walk to leaf — only reads bbox_lo/bbox_hi, no particle data */
     while (1) {
-        int left  = 2*ni + 1;
-        int right = 2*ni + 2;
+        size_t left = 2*ni + 1;
+        size_t right = 2*ni + 2;
         int left_ok  = (left  < n_nodes && nodes[left ].count > 0);
         int right_ok = (right < n_nodes && nodes[right].count > 0);
         if ((!left_ok && !right_ok) || nodes[ni].count <= KD_LEAF_SIZE)
@@ -64,7 +65,7 @@ static float h_from_node_density(const kd_tree_t *tree, const float *q,
         float dr = right_ok
             ? kd_aabb_min_r2(nodes[right].lo, nodes[right].hi, q)
             : 1e30f;
-        int next = (dl <= dr)
+        size_t next = (dl <= dr)
             ? (left_ok  ? left  : right)
             : (right_ok ? right : left);
         if (next >= n_nodes || nodes[next].count == 0) break;
@@ -91,7 +92,7 @@ static float h_from_node_density(const kd_tree_t *tree, const float *q,
 /* but 50-100x faster because it accesses memory sequentially.          */
 /* ================================================================== */
 static void fast_smoothing_lengths_internal(
-    int num_part, float *smoothing_length, int num_ngb,
+    uint64_t num_part, float *smoothing_length, int num_ngb,
     float *posx, float *posy, float *posz,
     float vox_size, float eta, int render_width)
 {
@@ -102,7 +103,7 @@ static void fast_smoothing_lengths_internal(
                   : 1e30f;
 
     float xlo=posx[0],xhi=posx[0],ylo=posy[0],yhi=posy[0],zlo=posz[0],zhi=posz[0];
-    for (int i=1;i<num_part;i++) {
+    for (uint64_t i=1;i<num_part;i++) {
         if(posx[i]<xlo)xlo=posx[i]; if(posx[i]>xhi)xhi=posx[i];
         if(posy[i]<ylo)ylo=posy[i]; if(posy[i]>yhi)yhi=posy[i];
         if(posz[i]<zlo)zlo=posz[i]; if(posz[i]>zhi)zhi=posz[i];
@@ -115,7 +116,7 @@ static void fast_smoothing_lengths_internal(
     /* Step 1: CIC deposit */
     float *rho = (float*)calloc(G3, sizeof(float));
     if (!rho) { fprintf(stderr, "fast_smoothing: calloc failed\n"); return; }
-    for (int i=0;i<num_part;i++) {
+    for (uint64_t i=0;i<num_part;i++) {
         float fx=(posx[i]-xlo)*inv_dx-0.5f, fy=(posy[i]-ylo)*inv_dy-0.5f, fz=(posz[i]-zlo)*inv_dz-0.5f;
         int ix=(int)floorf(fx); float tx=fx-ix;
         int iy=(int)floorf(fy); float ty=fy-iy;
@@ -163,12 +164,12 @@ static void fast_smoothing_lengths_internal(
     float rho_threshold = MIN_RHO_FRAC * mean_rho;
     float prefac = cbrtf(3.0f*(float)num_ngb*cell_vol/(4.0f*(float)M_PI));
 
-    int n_skipped=0, n_capped=0;
+    uint64_t n_skipped=0, n_capped=0;
 #ifdef ENABLE_OPENMP
     #pragma omp parallel for schedule(static) \
             reduction(+:n_skipped) reduction(+:n_capped)
 #endif
-    for (int i=0;i<num_part;i++) {
+    for (uint64_t i=0;i<num_part;i++) {
         /* Trilinear interpolation — no cell-wall stepping */
         float fx=(posx[i]-xlo)*inv_dx-0.5f, fy=(posy[i]-ylo)*inv_dy-0.5f, fz=(posz[i]-zlo)*inv_dz-0.5f;
         int ix=(int)floorf(fx); float tx=fx-ix;
@@ -193,54 +194,74 @@ static void fast_smoothing_lengths_internal(
     free(rho2);
 
     fprintf(stdout,
-        "find_neighbours: %d sparse-skipped (rho<%.2f*mean) + %d capped (h_max=%.4g) out of %d particles\n",
+        "find_neighbours: %" PRIu64 " sparse-skipped (rho<%.2f*mean) + %" PRIu64 " capped (h_max=%.4g) out of %" PRIu64 " particles\n",
         n_skipped, (double)MIN_RHO_FRAC, n_capped, h_max, num_part);
     fflush(stdout);
 }
 
-void find_neighbours_cached(int num_part, float *smoothing_length, int num_ngb,
+/* Cache headers carry a format marker and an unsigned 64-bit count. */
+static int load_smoothing_cache(const char *path, uint64_t num_part, int num_ngb,
+                                float eta, float *smoothing_length)
+{
+    if (!path) return 0;
+    FILE *cf = fopen(path, "rb");
+    if (!cf) return 0;
+    char magic[8];
+    uint64_t cn = 0;
+    int cngb;
+    float ceta;
+    int ok = fread(magic, 1, sizeof(magic), cf) == sizeof(magic) &&
+             memcmp(magic, "IMBASH02", sizeof(magic)) == 0 &&
+             fread(&cn, sizeof(cn), 1, cf) == 1 &&
+             fread(&cngb, sizeof(cngb), 1, cf) == 1 &&
+             fread(&ceta, sizeof(ceta), 1, cf) == 1 &&
+             cn == num_part && cngb == num_ngb && fabsf(ceta - eta) < 1e-5f;
+    if (ok)
+        ok = fread(smoothing_length, sizeof(float), (size_t)num_part, cf) == num_part;
+    fclose(cf);
+    if (ok)
+        fprintf(stdout, "find_neighbours: loaded %" PRIu64
+                " smoothing lengths from cache '%s'\n", num_part, path);
+    return ok;
+}
+
+static void save_smoothing_cache(const char *path, uint64_t num_part, int num_ngb,
+                                 float eta, const float *smoothing_length)
+{
+    if (!path) return;
+    FILE *cf = fopen(path, "wb");
+    if (!cf) return;
+    int ok = fwrite("IMBASH02", 1, 8, cf) == 8 &&
+             fwrite(&num_part, sizeof(num_part), 1, cf) == 1 &&
+             fwrite(&num_ngb, sizeof(num_ngb), 1, cf) == 1 &&
+             fwrite(&eta, sizeof(eta), 1, cf) == 1 &&
+             fwrite(smoothing_length, sizeof(float), (size_t)num_part, cf) == num_part;
+    if (fclose(cf) != 0) ok = 0;
+    if (!ok) fprintf(stderr, "find_neighbours: failed to save cache '%s'\n", path);
+    else fprintf(stdout, "find_neighbours: saved smoothing lengths to cache '%s'\n", path);
+}
+
+void find_neighbours_cached(uint64_t num_part, float *smoothing_length, int num_ngb,
                              float *posx, float *posy, float *posz,
                              float xmin_arg, float ymin_arg, float zmin_arg,
                              float eta, const char *cache_file)
 {
-    /* ---- Cache load ---- */
-    if (cache_file != NULL) {
-        FILE *cf = fopen(cache_file, "rb");
-        if (cf) {
-            int cn, cngb; float ceta;
-            if (fread(&cn,   sizeof(int),   1, cf) == 1 &&
-                fread(&cngb, sizeof(int),   1, cf) == 1 &&
-                fread(&ceta, sizeof(float), 1, cf) == 1 &&
-                cn == num_part && cngb == num_ngb &&
-                fabsf(ceta - (float)eta) < 1e-5f) {
-                size_t nr = fread(smoothing_length, sizeof(float), num_part, cf);
-                fclose(cf);
-                if ((int)nr == num_part) {
-                    fprintf(stdout,
-                        "find_neighbours: loaded %d smoothing lengths "
-                        "from cache '%s'\n", num_part, cache_file);
-                    fflush(stdout);
-                    return;
-                }
-                fprintf(stderr,
-                    "find_neighbours: cache truncated, recomputing\n");
-            } else {
-                fclose(cf);
-                fprintf(stdout,
-                    "find_neighbours: cache mismatch, recomputing\n");
-                fflush(stdout);
-            }
-        }
+    if (num_part == 0) return;
+    if (num_part > SIZE_MAX / (KD_NDIM * sizeof(float))) {
+        fprintf(stderr, "find_neighbours: particle buffer size overflow\n");
+        return;
     }
+    if (load_smoothing_cache(cache_file, num_part, num_ngb, eta, smoothing_length))
+        return;
 
     fprintf(stdout,
-            "Building KD-tree for %d particles (num_ngb=%d, eta=%.2f)...\n",
+            "Building KD-tree for %" PRIu64 " particles (num_ngb=%d, eta=%.2f)...\n",
             num_part, num_ngb, eta);
     fflush(stdout);
 
     /* Shift to near-origin for floating-point precision */
     float data_xmin = posx[0], data_ymin = posy[0], data_zmin = posz[0];
-    for (int i = 1; i < num_part; i++) {
+    for (uint64_t i = 1; i < num_part; i++) {
         if (posx[i] < data_xmin) data_xmin = posx[i];
         if (posy[i] < data_ymin) data_ymin = posy[i];
         if (posz[i] < data_zmin) data_zmin = posz[i];
@@ -249,7 +270,7 @@ void find_neighbours_cached(int num_part, float *smoothing_length, int num_ngb,
     /* Pack SoA -> AoS for the kd-tree */
     float *pos = (float *)malloc((size_t)num_part * KD_NDIM * sizeof(float));
     if (!pos) { fprintf(stderr, "find_neighbours: malloc failed\n"); return; }
-    for (int i = 0; i < num_part; i++) {
+    for (uint64_t i = 0; i < num_part; i++) {
         pos[i*KD_NDIM+0] = posx[i] - data_xmin;
         pos[i*KD_NDIM+1] = posy[i] - data_ymin;
         pos[i*KD_NDIM+2] = posz[i] - data_zmin;
@@ -271,10 +292,15 @@ void find_neighbours_cached(int num_part, float *smoothing_length, int num_ngb,
 #endif
     fflush(stdout);
 
+    if (!tree) {
+        fprintf(stderr, "find_neighbours: KD-tree allocation failed\n");
+        free(pos);
+        return;
+    }
     float vox_size = xmin_arg;
     float h_max = (vox_size > 0.0f) ? MAX_H_VOXELS * vox_size : 1e30f;
 
-    int n_isolated = 0, n_capped = 0;
+    uint64_t n_isolated = 0, n_capped = 0;
 
     /*
      * Node-density h estimation: O(log N) per particle, memory-bandwidth
@@ -302,7 +328,7 @@ void find_neighbours_cached(int num_part, float *smoothing_length, int num_ngb,
             reduction(+:n_isolated) reduction(+:n_capped)
     {
         #pragma omp for schedule(dynamic, 1024) nowait
-        for (int i = 0; i < num_part; i++) {
+        for (uint64_t i = 0; i < num_part; i++) {
             float q[KD_NDIM];
             q[0] = posx[i] - data_xmin;
             q[1] = posy[i] - data_ymin;
@@ -317,7 +343,7 @@ void find_neighbours_cached(int num_part, float *smoothing_length, int num_ngb,
         }
     }
 #else
-    for (int i = 0; i < num_part; i++) {
+    for (uint64_t i = 0; i < num_part; i++) {
         float q[KD_NDIM];
         q[0] = posx[i] - data_xmin;
         q[1] = posy[i] - data_ymin;
@@ -351,7 +377,7 @@ void find_neighbours_cached(int num_part, float *smoothing_length, int num_ngb,
     {
         float *heap_r2 = (float *)malloc(num_ngb * sizeof(float));
         #pragma omp for schedule(dynamic, 512) nowait
-        for (int i = 0; i < num_part; i++) {
+        for (uint64_t i = 0; i < num_part; i++) {
             float q[KD_NDIM];
             q[0] = posx[i] - data_xmin;
             q[1] = posy[i] - data_ymin;
@@ -370,7 +396,7 @@ void find_neighbours_cached(int num_part, float *smoothing_length, int num_ngb,
 #else
     {
         float *heap_r2 = (float *)malloc(num_ngb * sizeof(float));
-        for (int i = 0; i < num_part; i++) {
+        for (uint64_t i = 0; i < num_part; i++) {
             float q[KD_NDIM];
             q[0] = posx[i] - data_xmin;
             q[1] = posy[i] - data_ymin;
@@ -398,34 +424,19 @@ void find_neighbours_cached(int num_part, float *smoothing_length, int num_ngb,
             (double)(c1-c0)/CLOCKS_PER_SEC);
 #endif
     fprintf(stdout,
-        "find_neighbours: %d isolated + %d capped "
-        "(h_px_max=%.4g, MAX_H_VOXELS=%d) out of %d particles\n",
+        "find_neighbours: %" PRIu64 " isolated + %" PRIu64 " capped "
+        "(h_px_max=%.4g, MAX_H_VOXELS=%d) out of %" PRIu64 " particles\n",
         n_isolated, n_capped, h_max, MAX_H_VOXELS, num_part);
     fflush(stdout);
 
     kd_free(tree);
     free(pos);
 
-    /* ---- Cache save ---- */
-    if (cache_file != NULL) {
-        FILE *cf = fopen(cache_file, "wb");
-        if (cf) {
-            fwrite(&num_part, sizeof(int),   1, cf);
-            fwrite(&num_ngb,  sizeof(int),   1, cf);
-            float feta = (float)eta;
-            fwrite(&feta,     sizeof(float), 1, cf);
-            fwrite(smoothing_length, sizeof(float), num_part, cf);
-            fclose(cf);
-            fprintf(stdout,
-                "find_neighbours: saved smoothing lengths to cache '%s'\n",
-                cache_file);
-            fflush(stdout);
-        }
-    }
+    save_smoothing_cache(cache_file, num_part, num_ngb, eta, smoothing_length);
     (void)ymin_arg; (void)zmin_arg;
 }
 
-void find_neighbours(int num_part, float *smoothing_length, int num_ngb,
+void find_neighbours(uint64_t num_part, float *smoothing_length, int num_ngb,
                      float *posx, float *posy, float *posz,
                      float xmin_arg, float ymin_arg, float zmin_arg,
                      float eta)
@@ -447,36 +458,21 @@ void find_neighbours(int num_part, float *smoothing_length, int num_ngb,
  * 50-100x faster than KNN for large N. Quality is equivalent for
  * rendering purposes: differences only in voids where h=h_max anyway.
  */
-void find_neighbours_fast(int num_part, float *smoothing_length, int num_ngb,
+void find_neighbours_fast(uint64_t num_part, float *smoothing_length, int num_ngb,
                            float *posx, float *posy, float *posz,
                            float xmin_arg, float ymin_arg, float zmin_arg,
                            float eta, const char *cache_file, int render_width)
 {
-    /* Try cache first */
-    if (cache_file != NULL) {
-        FILE *cf = fopen(cache_file, "rb");
-        if (cf) {
-            int cn, cngb; float ceta;
-            if (fread(&cn,   sizeof(int),   1, cf) == 1 &&
-                fread(&cngb, sizeof(int),   1, cf) == 1 &&
-                fread(&ceta, sizeof(float), 1, cf) == 1 &&
-                cn == num_part && cngb == num_ngb &&
-                fabsf(ceta - (float)eta) < 1e-5f) {
-                size_t nr = fread(smoothing_length, sizeof(float), num_part, cf);
-                fclose(cf);
-                if ((int)nr == num_part) {
-                    fprintf(stdout,
-                        "find_neighbours: loaded %d smoothing lengths from cache '%s'\n",
-                        num_part, cache_file);
-                    fflush(stdout);
-                    return;
-                }
-            } else { fclose(cf); }
-        }
+    if (num_part == 0) return;
+    if (num_part > SIZE_MAX / (KD_NDIM * sizeof(float))) {
+        fprintf(stderr, "find_neighbours: particle buffer size overflow\n");
+        return;
     }
+    if (load_smoothing_cache(cache_file, num_part, num_ngb, eta, smoothing_length))
+        return;
 
     fprintf(stdout,
-        "Computing smoothing lengths (fast grid method) for %d particles...\n",
+        "Computing smoothing lengths (fast grid method) for %" PRIu64 " particles...\n",
         num_part);
     fflush(stdout);
 
@@ -498,19 +494,6 @@ void find_neighbours_fast(int num_part, float *smoothing_length, int num_ngb,
 #endif
     fflush(stdout);
 
-    /* Save cache */
-    if (cache_file != NULL) {
-        FILE *cf = fopen(cache_file, "wb");
-        if (cf) {
-            fwrite(&num_part, sizeof(int),   1, cf);
-            fwrite(&num_ngb,  sizeof(int),   1, cf);
-            float feta = (float)eta;
-            fwrite(&feta,     sizeof(float), 1, cf);
-            fwrite(smoothing_length, sizeof(float), num_part, cf);
-            fclose(cf);
-            fprintf(stdout, "find_neighbours: saved cache '%s'\n", cache_file);
-            fflush(stdout);
-        }
-    }
+    save_smoothing_cache(cache_file, num_part, num_ngb, eta, smoothing_length);
     (void)ymin_arg; (void)zmin_arg;
 }

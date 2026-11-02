@@ -25,16 +25,16 @@
  * Pass ptype_mask = -1 to keep all types.
  */
 void select_particles(float *x, float *y, float *z, int *ptype,
-                      double BoxSize, long long NumPart,
+                      double BoxSize, uint64_t NumPart,
                       float xc, float yc, float zc, float lbox,
-                      int ptype_mask, long long *NumPartKeep);
+                      int ptype_mask, uint64_t *NumPartKeep);
 
 /* ------------------------------------------------------------------ */
 /* MPI slab decomposition (split_across_tasks.c)                        */
 /* ------------------------------------------------------------------ */
 
 void split_across_tasks_as_slabs(float *x, float *y, float *z,
-                                  long long *NumPart,
+                                  uint64_t *NumPart,
                                   float xc, float yc, float zc,
                                   float lbox, float BoxSize);
 
@@ -48,7 +48,7 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z,
  * eta match the stored values.
  * xmin_arg: voxel size = lbox / IMAGE_DIMENSIONX (used for h pixel cap).
  */
-void find_neighbours_cached(int num_part, float *smoothing_length,
+void find_neighbours_cached(uint64_t num_part, float *smoothing_length,
                              int num_ngb,
                              float *posx, float *posy, float *posz,
                              float xmin_arg, float ymin_arg, float zmin_arg,
@@ -60,7 +60,7 @@ void find_neighbours_cached(int num_part, float *smoothing_length,
  * render_width: IMAGE_DIMENSIONX — used to keep the physical h cap
  * constant regardless of output resolution.
  */
-void find_neighbours_fast(int num_part, float *smoothing_length,
+void find_neighbours_fast(uint64_t num_part, float *smoothing_length,
                            int num_ngb,
                            float *posx, float *posy, float *posz,
                            float xmin_arg, float ymin_arg, float zmin_arg,
@@ -82,7 +82,7 @@ void find_neighbours_fast(int num_part, float *smoothing_length,
  *
  * Output is written to data[width * height] in row-major order.
  */
-void smooth_to_mesh(long long NumPart, float *smoothing_length,
+void smooth_to_mesh(uint64_t NumPart, float *smoothing_length,
                     float *x, float *y, float *z,
                     float xc, float yc, float zc, float lbox,
                     float theta,
@@ -102,7 +102,7 @@ void deposit_sph_2d_init(void);
  * Writes to data2d[height * width], zeroing it first.
  * Returns total number of pixel writes (diagnostic).
  */
-long long deposit_sph_2d(long long n_packed,
+uint64_t deposit_sph_2d(uint64_t n_packed,
                           const deposit_particle_t *particles,
                           int full_width, int height,
                           float *data2d);

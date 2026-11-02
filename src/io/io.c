@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <inttypes.h>
+#include <limits.h>
 
 #include <hdf5.h>
 
@@ -65,9 +67,8 @@ void check_input_filenames(char *filename, char *buffer, int isHDF5,
 /* ------------------------------------------------------------------ */
 /* HDF5 header reader                                                   */
 /*                                                                      */
-/* Discovers num_types by probing which /PartTypeN groups exist, so    */
-/* the code works with any number of species (Gadget-2 = 6,            */
-/* SWIFT = 7, custom = anything).                                       */
+/* Reads the particle-type array length from NumPart_ThisFile, so the */
+/* reader supports the type count recorded by the snapshot writer.     */
 /* ------------------------------------------------------------------ */
 
 static int rank_g;
@@ -79,107 +80,71 @@ static hid_t hdf5_datatype, hdf5_dataset;
 static hid_t hdf5_dataspace_in_file, hdf5_dataspace_in_memory;
 static hid_t hdf5_status;
 
-/*
- * Probe how many /PartTypeN groups the file actually contains.
- * We try 0..MAX_PROBE-1 and return the highest index found + 1.
- * This handles both Gadget-2 (6 types) and formats with more or fewer.
- */
 #define MAX_TYPE_PROBE 32
-static int probe_num_types_hdf5(hid_t file_id)
+
+static void particle_count_error(const char *message)
 {
-    char buf[64];
-    int num_types = 0;
-    for (int i = 0; i < MAX_TYPE_PROBE; i++) {
-        sprintf(buf, "/PartType%d", i);
-        /* H5Lexists returns positive if the link exists */
-        if (H5Lexists(file_id, buf, H5P_DEFAULT) > 0)
-            num_types = i + 1;
+    fprintf(stderr, "Snapshot particle counts: %s\n", message);
+#ifdef ENABLE_MPI
+    MPI_Abort(MPI_COMM_WORLD, 1);
+#endif
+    exit(EXIT_FAILURE);
+}
+
+/* GADGET-4 stores NumPart_Total directly as uint64. HDF5 converts
+ * narrower integer attributes to uint64 without truncating large totals. */
+static int read_hdf5_counts(hid_t group, const char *name,
+                            uint64_t counts[MAX_TYPE_PROBE])
+{
+    hid_t attr = H5Aopen_name(group, name);
+    if (attr < 0) particle_count_error("missing count attribute");
+    hid_t space = H5Aget_space(attr);
+    hssize_t n = H5Sget_simple_extent_npoints(space);
+    int rank = H5Sget_simple_extent_ndims(space);
+    H5Sclose(space);
+    if (rank != 1 || n < 1 || n > MAX_TYPE_PROBE) {
+        H5Aclose(attr);
+        particle_count_error("invalid count attribute length");
     }
-    /* Always return at least 1 to avoid zero-length allocations */
-    return (num_types > 0) ? num_types : 1;
+    memset(counts, 0, MAX_TYPE_PROBE * sizeof(*counts));
+    herr_t status = H5Aread(attr, H5T_NATIVE_UINT64, counts);
+    H5Aclose(attr);
+    if (status < 0) particle_count_error("cannot read count attribute");
+    return (int)n;
 }
 
 void read_hdf5_header(const char *filename, struct sim_info *header,
-                       long long *NumPart)
+                       uint64_t *NumPart)
 {
-    int i, j;
-    long long NumPartInFile = 0;
-
-    hdf5_file      = H5Fopen(filename, H5F_ACC_RDONLY, H5P_DEFAULT);
+    hdf5_file = H5Fopen(filename, H5F_ACC_RDONLY, H5P_DEFAULT);
     hdf5_headergrp = H5Gopen(hdf5_file, "/Header");
 
-    /* --- Discover actual number of types in this file --- */
-    int num_types = probe_num_types_hdf5(hdf5_file);
-
-    /*
-     * NumPart_ThisFile is stored as an array whose length equals the
-     * number of types the writer used.  Read it into a temporary
-     * GADGET_MAX_TYPES-wide buffer to stay safe with legacy files,
-     * then copy the relevant prefix into the dynamically-sized header.
-     */
-    int tmp_npart[MAX_TYPE_PROBE] = {0};
-
-    hdf5_attribute = H5Aopen_name(hdf5_headergrp, "NumPart_ThisFile");
-    /* Read as many ints as the attribute contains */
-    hid_t aspace = H5Aget_space(hdf5_attribute);
-    hsize_t nelem;
-    H5Sget_simple_extent_dims(aspace, &nelem, NULL);
-    H5Sclose(aspace);
-    /* num_types from probe may differ from attribute length; use the
-       attribute length as the authoritative type count */
-    num_types = (int)nelem;
-    hdf5_status = H5Aread(hdf5_attribute, H5T_NATIVE_INT, tmp_npart);
-    hdf5_status = H5Aclose(hdf5_attribute);
-
+    uint64_t counts[MAX_TYPE_PROBE];
+    int num_types = read_hdf5_counts(hdf5_headergrp, "NumPart_ThisFile", counts);
     sim_info_alloc(header, num_types);
-
-    for (i = 0; i < num_types; i++) {
-        header->npart[i] = tmp_npart[i];
-        NumPartInFile    += tmp_npart[i];
-        if (ThisTask == 0) {
-            fprintf(stdout, "Species %d : n_in_file %d\n", i, header->npart[i]);
-            fflush(stdout);
-        }
+    for (int i = 0; i < num_types; i++) {
+        header->npart[i] = counts[i];
+        if (ThisTask == 0)
+            fprintf(stdout, "Species %d : n_in_file %" PRIu64 "\n",
+                    i, header->npart[i]);
     }
 
     hdf5_attribute = H5Aopen_name(hdf5_headergrp, "NumFilesPerSnapshot");
     hdf5_status = H5Aread(hdf5_attribute, H5T_NATIVE_INT, &(header->NumFiles));
     hdf5_status = H5Aclose(hdf5_attribute);
 
-    if (header->NumFiles > 1) {
-        hdf5_status = H5Gclose(hdf5_headergrp);
-        hdf5_status = H5Fclose(hdf5_file);
-
-        /* Sum NumPart across all sub-files */
-        for (i = 0; i < header->NumFiles; i++) {
-            hdf5_file      = H5Fopen(filename, H5F_ACC_RDONLY, H5P_DEFAULT);
-            hdf5_headergrp = H5Gopen(hdf5_file, "/Header");
-
-            hdf5_attribute = H5Aopen_name(hdf5_headergrp, "NumPart_ThisFile");
-            hdf5_status    = H5Aread(hdf5_attribute, H5T_NATIVE_INT, tmp_npart);
-            hdf5_status    = H5Aclose(hdf5_attribute);
-
-            for (j = 0; j < num_types; j++)
-                *NumPart += tmp_npart[j];
-
-            hdf5_status = H5Gclose(hdf5_headergrp);
-            hdf5_status = H5Fclose(hdf5_file);
-        }
-
-        hdf5_file      = H5Fopen(filename, H5F_ACC_RDONLY, H5P_DEFAULT);
-        hdf5_headergrp = H5Gopen(hdf5_file, "/Header");
-    } else {
-        *NumPart = NumPartInFile;
+    int total_types = read_hdf5_counts(hdf5_headergrp, "NumPart_Total", counts);
+    if (total_types != num_types)
+        particle_count_error("per-file and total type counts differ");
+    uint64_t total = 0;
+    for (int i = 0; i < num_types; i++) {
+        header->nall[i] = counts[i];
+        if (counts[i] > UINT64_MAX - total)
+            particle_count_error("snapshot particle total exceeds uint64_t range");
+        total += counts[i];
     }
-
-    /* NumPart_Total length may differ from NumPart_ThisFile length in
-       some writers; use the same tmp buffer approach. */
-    unsigned int tmp_nall[MAX_TYPE_PROBE] = {0};
-    hdf5_attribute = H5Aopen_name(hdf5_headergrp, "NumPart_Total");
-    hdf5_status    = H5Aread(hdf5_attribute, H5T_NATIVE_UINT, tmp_nall);
-    hdf5_status    = H5Aclose(hdf5_attribute);
-    for (i = 0; i < num_types; i++)
-        header->nall[i] = (int)tmp_nall[i];
+    /* NumPart_Total is already global, including for distributed snapshots. */
+    *NumPart = total;
 
     hdf5_attribute = H5Aopen_name(hdf5_headergrp, "Redshift");
     hdf5_status = H5Aread(hdf5_attribute, H5T_NATIVE_DOUBLE, &(header->redshift));
@@ -204,20 +169,20 @@ void read_hdf5_header(const char *filename, struct sim_info *header,
 /* and set header->num_types accordingly.                               */
 /* ------------------------------------------------------------------ */
 void read_gadget_binary_header(const char *filename, struct sim_info *header,
-                                long long *NumPart)
+                                uint64_t *NumPart)
 {
     int i;
     
-    long long NumPartInFile=0;
+    uint64_t NumPartInFile=0;
     
     FILE *infile;
-    long long fileoffset;
+    int64_t fileoffset;
     int dummy;
 
     /* Temporary fixed-width buffers matching the on-disk layout */
-    int    tmp_npart  [GADGET_MAX_TYPES] = {0};
+    uint32_t tmp_npart[GADGET_MAX_TYPES] = {0};
     double tmp_massarr[GADGET_MAX_TYPES] = {0};
-    int    tmp_nall   [GADGET_MAX_TYPES] = {0};
+    uint32_t tmp_nall [GADGET_MAX_TYPES] = {0};
 
     infile = fopen(filename, "r");
     fread(&dummy, sizeof(int), 1, infile);
@@ -273,7 +238,7 @@ void read_gadget_binary_header(const char *filename, struct sim_info *header,
 
         if (ThisTask == 0) {
             fprintf(stdout,
-                    "Species %d : n_in_file %d, n_in_snapshot %d\n",
+                    "Species %d : n_in_file %" PRIu64 ", n_in_snapshot %" PRIu64 "\n",
                     i, header->npart[i], header->nall[i]);
             fflush(stdout);
         }
@@ -288,17 +253,18 @@ void read_gadget_binary_header(const char *filename, struct sim_info *header,
 /* so it naturally handles any number of types.                         */
 /* ------------------------------------------------------------------ */
 void read_particles_from_hdf5(const char *temp, float *x, float *y, float *z,
-                              unsigned long long *partid,
+                              uint64_t *partid,
                               int *ptype, int NumFiles,
-                              long long *NThisTask)
+                              uint64_t *NThisTask)
 {
-    int i, j, k, nfile;
+    int i, nfile;
+    hsize_t j, k;
     char filename[256], groupname[64];
     float *dummy;
-    unsigned long long *int_dummy;
+    uint64_t *int_dummy;
     
     /* Per-file npart: size up to MAX_TYPE_PROBE */
-    int tmp_npart[MAX_TYPE_PROBE];
+    uint64_t tmp_npart[MAX_TYPE_PROBE];
 
     for (nfile = 0; nfile < NumFiles; nfile++) {
         if (NumFiles > 1)
@@ -310,28 +276,28 @@ void read_particles_from_hdf5(const char *temp, float *x, float *y, float *z,
 
         /* Read NumPart_ThisFile to know how many particles of each type */
         hdf5_headergrp = H5Gopen(hdf5_file, "/Header");
-        hdf5_attribute = H5Aopen_name(hdf5_headergrp, "NumPart_ThisFile");
-
-        hid_t aspace = H5Aget_space(hdf5_attribute);
-        hsize_t nelem;
-        H5Sget_simple_extent_dims(aspace, &nelem, NULL);
-        H5Sclose(aspace);
-
-        int num_types_in_file = (int)nelem;
-        memset(tmp_npart, 0, sizeof(tmp_npart));
-        hdf5_status = H5Aread(hdf5_attribute, H5T_NATIVE_INT, tmp_npart);
-        hdf5_status = H5Aclose(hdf5_attribute);
+        int num_types_in_file = read_hdf5_counts(
+            hdf5_headergrp, "NumPart_ThisFile", tmp_npart);
         hdf5_status = H5Gclose(hdf5_headergrp);
 
         /* Loop over every type slot reported by the header */
         for (i = 0; i < num_types_in_file; i++) {
             if (tmp_npart[i] <= 0) continue;
 
-            long long base_nthistask = *NThisTask;
+            uint64_t base_nthistask = *NThisTask;
 
-            hsize_t start = (tmp_npart[i] * ThisTask) / NTask;
-            hsize_t end   = (tmp_npart[i] * (ThisTask + 1)) / NTask;
+            /* Divide before multiplying to avoid overflow for large counts. */
+            uint64_t q = tmp_npart[i] / (uint64_t)NTask;
+            uint64_t r = tmp_npart[i] % (uint64_t)NTask;
+            hsize_t start = q * (uint64_t)ThisTask
+                          + r * (uint64_t)ThisTask / (uint64_t)NTask;
+            hsize_t end = q * (uint64_t)(ThisTask + 1)
+                        + r * (uint64_t)(ThisTask + 1) / (uint64_t)NTask;
             hsize_t per_task = end - start;
+            if (per_task > SIZE_MAX / (3 * sizeof(float)) ||
+                per_task > SIZE_MAX / sizeof(uint64_t) ||
+                per_task > UINT64_MAX - *NThisTask)
+                particle_count_error("particle read exceeds buffer or index size limits");
 
             sprintf(groupname, "/PartType%d", i);
             if (H5Lexists(hdf5_file, groupname, H5P_DEFAULT) <= 0) continue;
@@ -366,7 +332,7 @@ void read_particles_from_hdf5(const char *temp, float *x, float *y, float *z,
                                    H5P_DEFAULT, dummy);
 
             k = 0;
-            for (j = 0; j < (int)per_task; j++) {
+            for (j = 0; j < per_task; j++) {
                 x[base_nthistask + j] = dummy[k];
                 y[base_nthistask + j] = dummy[k + 1];
                 z[base_nthistask + j] = dummy[k + 2];
@@ -383,7 +349,7 @@ void read_particles_from_hdf5(const char *temp, float *x, float *y, float *z,
             if (partid != NULL) {
                 // And then the ParticleIDs
                 hdf5_dataset = H5Dopen(hdf5_grp, "ParticleIDs");
-                hdf5_datatype = H5Tcopy(H5T_NATIVE_ULLONG);
+                hdf5_datatype = H5Tcopy(H5T_NATIVE_UINT64);
                 
                 rank_g    = 1;
                 dims_g[1] = 1;
@@ -402,14 +368,14 @@ void read_particles_from_hdf5(const char *temp, float *x, float *y, float *z,
                                                   H5S_SELECT_SET,
                                                   start_g, NULL, count_g, NULL);
                 
-                int_dummy = malloc(sizeof(unsigned long long) * per_task);
+                int_dummy = malloc(sizeof(uint64_t) * per_task);
                 
                 hdf5_status = H5Dread(hdf5_dataset, hdf5_datatype,
                                       hdf5_dataspace_in_memory,
                                       hdf5_dataspace_in_file,
                                       H5P_DEFAULT, int_dummy);
                 
-                for (j = 0; j < (int)per_task; j++)
+                for (j = 0; j < per_task; j++)
                     partid[base_nthistask + j] = int_dummy[j];
                 
                 free(int_dummy);
@@ -422,7 +388,7 @@ void read_particles_from_hdf5(const char *temp, float *x, float *y, float *z,
                             
             hdf5_status = H5Gclose(hdf5_grp);
             
-            *NThisTask+=per_task;
+            *NThisTask += per_task;
         }
         hdf5_status = H5Fclose(hdf5_file);
     }
@@ -437,14 +403,15 @@ void read_particles_from_hdf5(const char *temp, float *x, float *y, float *z,
 /* ------------------------------------------------------------------ */
 void read_particles_from_gadget_binary(const char *temp, float *x, float *y,
                                        float *z, int *ptype, int NumFiles,
-                                       long long *NThisTask)
+                                       uint64_t *NThisTask)
 {
     int i, j, nfile;
     float pos[3];
-    unsigned long long *pid;
-    int tmp_npart[GADGET_MAX_TYPES];
+    uint64_t *pid;
+    uint32_t tmp_npart[GADGET_MAX_TYPES];
     char filename[256];
-    long long NumPartInFile, fileoffset;
+    uint64_t NumPartInFile;
+    int64_t fileoffset;
     FILE *infile;
     int blksize;
 
@@ -483,26 +450,28 @@ void read_particles_from_gadget_binary(const char *temp, float *x, float *y,
 
         fseek(infile, fileoffset, SEEK_SET);
 
-        fprintf(stdout, "Reading %lld particles from %s on Task %d...\n",
+        fprintf(stdout, "Reading %" PRIu64 " particles from %s on Task %d...\n",
                 NumPartInFile, filename, ThisTask);
         fflush(stdout);
 
         /* Seek to this task's share of the position block */
-        fileoffset += (long long)3 * ThisTask
+        fileoffset += (uint64_t)3 * ThisTask
                       * (NumPartInFile / NTask) * sizeof(float);
         fseek(infile, fileoffset, SEEK_SET);
 
-        long long local_n = NumPartInFile / NTask;
-        pid = (unsigned long long *)malloc(
-                  (local_n + 1) * sizeof(unsigned long long));
+        uint64_t local_n = NumPartInFile / (uint64_t)NTask;
+        uint64_t base_nthistask = *NThisTask;
+        if (local_n > SIZE_MAX / sizeof(uint64_t))
+            particle_count_error("binary particle index array size overflow");
+        pid = (uint64_t *)malloc((size_t)local_n * sizeof(uint64_t));
 
-        for (i = (int)(ThisTask * local_n);
-             i < (int)((ThisTask + 1) * local_n); i++) {
+        for (uint64_t particle = (uint64_t)ThisTask * local_n;
+             particle < (uint64_t)(ThisTask + 1) * local_n; particle++) {
             fread(&pos, 3 * sizeof(float), 1, infile);
             x[*NThisTask] = pos[0];
             y[*NThisTask] = pos[1];
             z[*NThisTask] = pos[2];
-            pid[*NThisTask - ThisTask * local_n] = i;
+            pid[*NThisTask - base_nthistask] = particle;
             (*NThisTask)++;
         }
 
@@ -512,19 +481,19 @@ void read_particles_from_gadget_binary(const char *temp, float *x, float *y,
          * the binary file), then determine which type each particle
          * belongs to.
          */
-        long long counts[GADGET_MAX_TYPES];
-        long long running = 0;
+        uint64_t counts[GADGET_MAX_TYPES];
+        uint64_t running = 0;
         for (j = 0; j < GADGET_MAX_TYPES; j++) {
             running      += tmp_npart[j];
             counts[j]     = running;
         }
 
-        long long local_count = *NThisTask - ThisTask * local_n;
-        for (j = 0; j < (int)local_count; j++) {
+        uint64_t local_count = *NThisTask - base_nthistask;
+        for (uint64_t j = 0; j < local_count; j++) {
             int t = 0;
-            while (t < GADGET_MAX_TYPES - 1 && counts[t] <= (long long)pid[j])
+            while (t < GADGET_MAX_TYPES - 1 && counts[t] <= (uint64_t)pid[j])
                 t++;
-            ptype[ThisTask * local_n + j] = t;
+            ptype[base_nthistask + j] = t;
         }
 
         free(pid);

@@ -31,9 +31,10 @@ static inline int octant_index(const float *x, const float *xmid,
  * make_tree: entry point.  Computes bounding box then inserts every
  * point into the octree rooted at *root.
  * ------------------------------------------------------------------ */
-void make_tree(struct point *P, int num_pts, struct tree_node_nd **root)
+void make_tree(struct point *P, uint64_t num_pts, struct tree_node_nd **root)
 {
-    int i, j;
+    uint64_t i;
+    int j;
     float x[NDIM];
     float xmin[NDIM], xmax[NDIM];
     struct tree_node_nd *root_nd;

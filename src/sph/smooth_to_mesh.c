@@ -1,3 +1,4 @@
+#include <inttypes.h>
 /*
  * smooth_to_mesh.c  –  deposit particles onto a 3-D grid, then project
  *
@@ -136,7 +137,7 @@ static void report_range(const float *data, int npix)
 /* ------------------------------------------------------------------ */
 
 #ifdef KERNEL_SMOOTHING
-static long long deposit_sph_yrange(long long NumPart, float *smoothing_length,
+static uint64_t deposit_sph_yrange(uint64_t NumPart, float *smoothing_length,
                                 float *x, float *y, float *z,
                                 float xc, float yc, float zc, float lbox,
                                 int full_width, int lw, int height, int depth,
@@ -145,28 +146,28 @@ static long long deposit_sph_yrange(long long NumPart, float *smoothing_length,
 {
     float vox_inv   = (float)full_width / lbox;
     float vox_inv_z = (float)depth      / lbox;
-    long long n_deposited = 0;
+    uint64_t n_deposited = 0;
 
     /* Diagnostics: track largest stencil and report progress */
     int    max_stencil_dnxy = 0, max_stencil_dnz = 0;
-    long long max_stencil_idx = -1;
+    int64_t max_stencil_idx = -1;
     float  max_stencil_h = 0.0f;
-    long long n_skipped_h  = 0;   /* h=0 */
-    long long n_skipped_yz = 0;   /* outside y-range or z-range */
-    long long n_active     = 0;   /* actually deposited */
+    uint64_t n_skipped_h  = 0;   /* h=0 */
+    uint64_t n_skipped_yz = 0;   /* outside y-range or z-range */
+    uint64_t n_active     = 0;   /* actually deposited */
 
     /* Progress: only thread 0 / serial prints, every 500K particles */
-    long long progress_interval = 500000;
-    long long next_progress     = progress_interval;
+    uint64_t progress_interval = 500000;
+    uint64_t next_progress     = progress_interval;
 
-    for (long long i = 0; i < NumPart; i++) {
+    for (uint64_t i = 0; i < NumPart; i++) {
 
         /* Progress report — only thread 0 prints, but reads shared counters */
         if (y_lo == 0 && i >= next_progress) {
             fprintf(stdout,
-                "  deposit progress: %lld / %lld particles  "
-                "(active=%lld skipped_h=%lld skipped_yz=%lld  "
-                "max_stencil=%dx%dx%d at i=%lld h=%.5f)\n",
+                "  deposit progress: %" PRIu64 " / %" PRIu64 " particles  "
+                "(active=%" PRIu64 " skipped_h=%" PRIu64 " skipped_yz=%" PRIu64 "  "
+                "max_stencil=%dx%dx%d at i=%" PRId64 " h=%.5f)\n",
                 i, NumPart, n_active, n_skipped_h, n_skipped_yz,
                 2*max_stencil_dnxy+1, 2*max_stencil_dnxy+1, 2*max_stencil_dnz+1,
                 max_stencil_idx, max_stencil_h);
@@ -227,7 +228,7 @@ static long long deposit_sph_yrange(long long NumPart, float *smoothing_length,
             if (dnxy * dnz > max_stencil_dnxy * max_stencil_dnz) {
                 max_stencil_dnxy = dnxy;
                 max_stencil_dnz  = dnz;
-                max_stencil_idx  = i;
+                max_stencil_idx  = (int64_t)i;
                 max_stencil_h    = h_phys;
             }
         }
@@ -287,8 +288,8 @@ static long long deposit_sph_yrange(long long NumPart, float *smoothing_length,
 
     if (y_lo == 0) {
         fprintf(stdout,
-            "  deposit done: active=%lld skipped(h=0)=%lld skipped(range)=%lld\n"
-            "  largest stencil: %dx%dx%d voxels at particle %lld (h=%.5f)\n",
+            "  deposit done: active=%" PRIu64 " skipped(h=0)=%" PRIu64 " skipped(range)=%" PRIu64 "\n"
+            "  largest stencil: %dx%dx%d voxels at particle %" PRId64 " (h=%.5f)\n",
             n_active, n_skipped_h, n_skipped_yz,
             2*max_stencil_dnxy+1, 2*max_stencil_dnxy+1, 2*max_stencil_dnz+1,
             max_stencil_idx, max_stencil_h);
@@ -300,7 +301,7 @@ static long long deposit_sph_yrange(long long NumPart, float *smoothing_length,
 #endif /* KERNEL_SMOOTHING */
 
 #ifndef KERNEL_SMOOTHING
-static long long deposit_cic_yrange(long long NumPart,
+static uint64_t deposit_cic_yrange(uint64_t NumPart,
                                 float *x, float *y, float *z,
                                 float xc, float yc, float zc, float lbox,
                                 int full_width, int lw, int height, int depth,
@@ -312,7 +313,7 @@ static long long deposit_cic_yrange(long long NumPart,
     float vox_x = (float)full_width / lbox;
     float vox_y = (float)height     / lbox;
     float vox_z = (float)depth      / lbox;
-    long long n_deposited = 0;
+    uint64_t n_deposited = 0;
 
     /* Normalisation: multiply CIC weights by vox_x*vox_y so the projected
      * image represents column density (particles per lbox^2 of projected area)
@@ -321,7 +322,7 @@ static long long deposit_cic_yrange(long long NumPart,
      * With this factor the image brightness is independent of IMAGE_DIMENSIONX. */
     float norm = vox_x * vox_y;
 
-    for (long long i = 0; i < NumPart; i++) {
+    for (uint64_t i = 0; i < NumPart; i++) {
         float px = (x[i] - xc) * vox_x + 0.5f * full_width - (float)x0_vox;
         float py = (y[i] - yc) * vox_y + 0.5f * height;
         float pz = (z[i] - zc) * vox_z + 0.5f * depth;
@@ -385,7 +386,7 @@ static long long deposit_cic_yrange(long long NumPart,
 /* ================================================================== */
 /* Public entry point                                                   */
 /* ================================================================== */
-void smooth_to_mesh(long long NumPart, float *smoothing_length,
+void smooth_to_mesh(uint64_t NumPart, float *smoothing_length,
                     float *x, float *y, float *z,
                     float xc, float yc, float zc, float lbox,
                     float theta,
@@ -465,16 +466,16 @@ void smooth_to_mesh(long long NumPart, float *smoothing_length,
     /* Pre-deposit diagnostic: show h distribution and stencil cost estimate */
     if (smoothing_length != NULL) {
         float vox_inv_diag = (float)width / lbox;
-        long long n_zero=0, n_small=0, n_med=0, n_large=0, n_huge=0;
+        uint64_t n_zero=0, n_small=0, n_med=0, n_large=0, n_huge=0;
         float h_max_seen = 0.0f;
-        long long estimated_voxel_writes = 0;
-        for (long long pi = 0; pi < NumPart; pi++) {
+        uint64_t estimated_voxel_writes = 0;
+        for (uint64_t pi = 0; pi < NumPart; pi++) {
             float h = smoothing_length[pi];
             if (h <= 0.0f) { n_zero++; continue; }
             if (h > h_max_seen) h_max_seen = h;
             float dh_px = h * vox_inv_diag;
             int dn = (int)ceilf(2.0f * dh_px);
-            long long stencil = (long long)(2*dn+1)*(2*dn+1)*((int)ceilf(2.0f*h*(float)depth/lbox)*2+1);
+            uint64_t stencil = (uint64_t)(2*dn+1)*(2*dn+1)*((int)ceilf(2.0f*h*(float)depth/lbox)*2+1);
             estimated_voxel_writes += stencil;
             if      (dh_px <  2) n_small++;
             else if (dh_px <  8) n_med++;
@@ -482,7 +483,7 @@ void smooth_to_mesh(long long NumPart, float *smoothing_length,
             else                 n_huge++;
         }
         printf("  h distribution (in pixels): "
-               "zero=%lld  <2px=%lld  2-8px=%lld  8-16px=%lld  >16px=%lld\n",
+               "zero=%" PRIu64 "  <2px=%" PRIu64 "  2-8px=%" PRIu64 "  8-16px=%" PRIu64 "  >16px=%" PRIu64 "\n",
                n_zero, n_small, n_med, n_large, n_huge);
         printf("  h_max=%.5f (%.1f px)  estimated voxel writes: %.1fB\n",
                h_max_seen, h_max_seen * vox_inv_diag,
@@ -527,7 +528,7 @@ void smooth_to_mesh(long long NumPart, float *smoothing_length,
      * ~3ns/particle (AoS, hardware-prefetched) — ~10x speedup.
      */
     deposit_particle_t *packed = (deposit_particle_t *)malloc(NumPart * sizeof(deposit_particle_t));
-    long long n_packed = 0;
+    uint64_t n_packed = 0;
     if (packed) {
         float vox_inv_p = (float)width  / lbox;
         float voy_inv_p = (float)height / lbox;
@@ -566,9 +567,9 @@ void smooth_to_mesh(long long NumPart, float *smoothing_length,
 #endif
         float h_skip_p = (float)MAX_H_SKIP_PX / vox_inv_p;
 
-        long long n_skipped_diffuse = 0;
+        uint64_t n_skipped_diffuse = 0;
         fflush(stdout);
-        for (long long i = 0; i < NumPart; i++) {
+        for (uint64_t i = 0; i < NumPart; i++) {
             float h = smoothing_length[i];
             if (h <= 0.0f) continue;
             if (h > h_skip_p) { n_skipped_diffuse++; continue; }  /* too diffuse — skip */
@@ -578,13 +579,13 @@ void smooth_to_mesh(long long NumPart, float *smoothing_length,
             packed[n_packed].h  = h * vox_inv_p;  /* store h in pixels */
             n_packed++;
         }
-        fprintf(stdout, "  packed %lld active particles into AoS"
-                        "  (skipped %lld diffuse, h>%.1fpx)\n",
+        fprintf(stdout, "  packed %" PRIu64 " active particles into AoS"
+                        "  (skipped %" PRIu64 " diffuse, h>%.1fpx)\n",
                 n_packed, n_skipped_diffuse, (float)MAX_H_SKIP_PX);
         fflush(stdout);
     }
 
-    long long total_deposited = deposit_sph_2d(
+    uint64_t total_deposited = deposit_sph_2d(
         packed ? n_packed : 0,
         (const deposit_particle_t *)packed,
         width, height, data);
@@ -601,10 +602,10 @@ void smooth_to_mesh(long long NumPart, float *smoothing_length,
         for (int p = 0; p < npix; p++) data[p] *= norm_sph;
     }
 #ifdef ENABLE_MPI
-    printf("  deposit_sph_2d: %.2f s (wall), %lld pixel writes\n",
+    printf("  deposit_sph_2d: %.2f s (wall), %" PRIu64 " pixel writes\n",
            MPI_Wtime() - t_dep, total_deposited);
 #else
-    printf("  deposit_sph_2d: %.2f s, %lld pixel writes\n",
+    printf("  deposit_sph_2d: %.2f s, %" PRIu64 " pixel writes\n",
            (double)(clock()-t_dep)/CLOCKS_PER_SEC, total_deposited);
 #endif
     fflush(stdout);
@@ -643,7 +644,7 @@ void smooth_to_mesh(long long NumPart, float *smoothing_length,
     {
         const int strip_h = CIC_STRIP_HEIGHT;
         const int n_strips = (height + strip_h - 1) / strip_h;
-        long long total_deposited = 0;
+        uint64_t total_deposited = 0;
 
         printf("smooth_to_mesh CIC: %d strips of %d rows  "
                "(grid per strip: %zu MB)\n",
@@ -689,8 +690,8 @@ void smooth_to_mesh(long long NumPart, float *smoothing_length,
                 /* Thread owns a sub-range of the TRUE strip rows (not ghost rows).
                  * deposit_cic_yrange clips to [thr_y0, thr_y1) in image space,
                  * but deposits into the ghost-padded grid via alloc_y0 offset. */
-                int thr_y0 = alloc_y0 + (long long)tid       * alloc_h / NThreads;
-                int thr_y1 = alloc_y0 + (long long)(tid + 1) * alloc_h / NThreads;
+                int thr_y0 = alloc_y0 + (uint64_t)tid       * alloc_h / NThreads;
+                int thr_y1 = alloc_y0 + (uint64_t)(tid + 1) * alloc_h / NThreads;
                 total_deposited += deposit_cic_yrange(NumPart, x, y, z,
                                                       xc, yc, zc, lbox, width, lw, height, depth,
                                                       lx_start, thr_y0, thr_y1,
@@ -748,8 +749,8 @@ void smooth_to_mesh(long long NumPart, float *smoothing_length,
 //            {
 //                int tid    = omp_get_thread_num();
 //                /* Thread owns a sub-range within this strip */
-//                int thr_y0 = strip_y0 + (long long)tid       * this_strip_h / NThreads;
-//                int thr_y1 = strip_y0 + (long long)(tid + 1) * this_strip_h / NThreads;
+//                int thr_y0 = strip_y0 + (uint64_t)tid       * this_strip_h / NThreads;
+//                int thr_y1 = strip_y0 + (uint64_t)(tid + 1) * this_strip_h / NThreads;
 //                total_deposited += deposit_cic_yrange(NumPart, x, y, z,
 //                                                      xc, yc, zc, lbox, width, lw, height, depth,
 //                                                      lx_start, thr_y0, thr_y1,
@@ -787,7 +788,7 @@ void smooth_to_mesh(long long NumPart, float *smoothing_length,
 
 #else  /* CIC_STRIP_HEIGHT == 0: original monolithic allocation */
     {
-        long long total_deposited = 0;
+        uint64_t total_deposited = 0;
 #ifdef ENABLE_OPENMP
         int NThreads = omp_get_max_threads();
         printf("smooth_to_mesh: %d threads, y-row decomposition\n", NThreads);
@@ -795,8 +796,8 @@ void smooth_to_mesh(long long NumPart, float *smoothing_length,
         #pragma omp parallel num_threads(NThreads) reduction(+:total_deposited)
         {
             int tid  = omp_get_thread_num();
-            int y_lo = (long long)tid       * height / NThreads;
-            int y_hi = (long long)(tid + 1) * height / NThreads;
+            int y_lo = (uint64_t)tid       * height / NThreads;
+            int y_hi = (uint64_t)(tid + 1) * height / NThreads;
             total_deposited += deposit_cic_yrange(NumPart, x, y, z,
                                xc, yc, zc, lbox, width, lw, height, depth,
                                lx_start, y_lo, y_hi,

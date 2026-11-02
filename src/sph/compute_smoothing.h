@@ -10,6 +10,7 @@
  * through to smooth_to_mesh(), which ignores it in that mode.
  */
 
+#include <stdint.h>
 #include "args.h"   /* cli_args_t */
 
 /*
@@ -24,7 +25,7 @@
  */
 float *compute_smoothing_lengths(const cli_args_t *cfg,
                                  float *x, float *y, float *z,
-                                 long long NumPart,
+                                 uint64_t NumPart,
                                  double xc, double yc, double zc);
 
 #endif /* COMPUTE_SMOOTHING_H */

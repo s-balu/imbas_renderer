@@ -49,24 +49,24 @@ void check_input_filenames(char *filename, char *buffer,
 /* ------------------------------------------------------------------ */
 
 void read_hdf5_header(const char *filename, struct sim_info *header,
-                      long long *NumPart);
+                      uint64_t *NumPart);
 
 void read_particles_from_hdf5(const char *filename,
                               float *x, float *y, float *z,
-                              unsigned long long *partid,
-                              int *ptype, int ptype_mask,
-                              long long *NumPartRead);
+                              uint64_t *partid,
+                              int *ptype, int NumFiles,
+                              uint64_t *NumPartRead);
 
 /* ------------------------------------------------------------------ */
 /* Gadget binary reader                                                 */
 /* ------------------------------------------------------------------ */
 
 void read_gadget_binary_header(const char *filename, struct sim_info *header,
-                                long long *NumPart);
+                                uint64_t *NumPart);
 
 void read_particles_from_gadget_binary(const char *filename,
                                         float *x, float *y, float *z,
-                                        int *ptype, int ptype_mask,
-                                        long long *NumPartRead);
+                                        int *ptype, int NumFiles,
+                                        uint64_t *NumPartRead);
 
 #endif /* RENDER_IMAGE_IO_H */

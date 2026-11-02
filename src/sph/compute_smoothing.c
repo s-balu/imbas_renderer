@@ -1,3 +1,4 @@
+#include <inttypes.h>
 /*
  * compute_smoothing.c — adaptive smoothing length computation.
  *
@@ -17,12 +18,12 @@
 #endif
 
 /* Forward declarations — defined in find_neighbours.c */
-void find_neighbours_fast(int num_part, float *smoothing_length, int num_ngb,
+void find_neighbours_fast(uint64_t num_part, float *smoothing_length, int num_ngb,
                           float *posx, float *posy, float *posz,
                           float xmin, float ymin, float zmin,
                           float sph_eta, const char *cache_file,
                           int render_width);
-void find_neighbours_cached(int num_part, float *smoothing_length, int num_ngb,
+void find_neighbours_cached(uint64_t num_part, float *smoothing_length, int num_ngb,
                              float *posx, float *posy, float *posz,
                              float xmin, float ymin, float zmin,
                              float sph_eta, const char *cache_file);
@@ -31,7 +32,7 @@ void find_neighbours_cached(int num_part, float *smoothing_length, int num_ngb,
 
 float *compute_smoothing_lengths(const cli_args_t *cfg,
                                  float *x, float *y, float *z,
-                                 long long NumPart,
+                                 uint64_t NumPart,
                                  double xc, double yc, double zc)
 {
 #ifdef KERNEL_SMOOTHING
@@ -40,7 +41,11 @@ float *compute_smoothing_lengths(const cli_args_t *cfg,
      * Not needed for CIC mode — smooth_to_mesh ignores smoothing_length
      * when KERNEL_SMOOTHING is not defined.
      */
-    float *smoothing_length = (float *)malloc(sizeof(float) * NumPart);
+    if (NumPart > SIZE_MAX / (3 * sizeof(float))) {
+        fprintf(stderr, "compute_smoothing_lengths: particle array size overflow\n");
+        return NULL;
+    }
+    float *smoothing_length = (float *)malloc(sizeof(float) * (size_t)NumPart);
     if (!smoothing_length) {
         fprintf(stderr, "compute_smoothing_lengths: malloc failed\n");
         return NULL;
@@ -53,13 +58,13 @@ float *compute_smoothing_lengths(const cli_args_t *cfg,
     clock_t tstart = clock();
 
     if (cfg->fast_smooth) {
-        find_neighbours_fast((int)NumPart, smoothing_length, cfg->num_ngb,
+        find_neighbours_fast(NumPart, smoothing_length, cfg->num_ngb,
                              x, y, z,
                              vox_size, 0.0f, 0.0f, cfg->sph_eta,
                              cfg->sph_cache[0] ? cfg->sph_cache : NULL,
                              IMAGE_DIMENSIONX);
     } else {
-        find_neighbours_cached((int)NumPart, smoothing_length, cfg->num_ngb,
+        find_neighbours_cached(NumPart, smoothing_length, cfg->num_ngb,
                                x, y, z,
                                vox_size, 0.0f, 0.0f, cfg->sph_eta,
                                cfg->sph_cache[0] ? cfg->sph_cache : NULL);

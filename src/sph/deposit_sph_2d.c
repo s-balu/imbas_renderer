@@ -1,3 +1,4 @@
+#include <inttypes.h>
 /*
  * deposit_sph_2d.c — direct 2D SPH projection deposit
  *
@@ -50,12 +51,12 @@ static inline float d2d_lookup(float q2)
 #define MAX_H_DEPOSIT_PX 8
 #endif
 
-long long deposit_sph_2d(long long n_packed,
+uint64_t deposit_sph_2d(uint64_t n_packed,
                           const deposit_particle_t *particles,
                           int full_width, int height,
                           float *data2d)
 {
-    long long n_deposited = 0;
+    uint64_t n_deposited = 0;
     memset(data2d, 0, (size_t)full_width * height * sizeof(float));
 
 #ifdef ENABLE_OPENMP
@@ -65,8 +66,8 @@ long long deposit_sph_2d(long long n_packed,
     #pragma omp parallel num_threads(NThreads) reduction(+:n_deposited)
     {
         int tid  = omp_get_thread_num();
-        int y_lo = (long long)tid       * height / NThreads;
-        int y_hi = (long long)(tid + 1) * height / NThreads;
+        int y_lo = (uint64_t)tid       * height / NThreads;
+        int y_hi = (uint64_t)(tid + 1) * height / NThreads;
         int n_rows = y_hi - y_lo;
         float *local = (float *)calloc((size_t)n_rows * full_width, sizeof(float));
         if (!local) goto d2d_done;
@@ -80,7 +81,7 @@ long long deposit_sph_2d(long long n_packed,
          * Use 512 as a safe upper bound for any realistic cap value. */
         float dx2[512];
 
-        for (long long ii = 0; ii < n_packed; ii++) {
+        for (uint64_t ii = 0; ii < n_packed; ii++) {
             float px    = particles[ii].px;
             float py    = particles[ii].py;
             float dh_px = particles[ii].h;

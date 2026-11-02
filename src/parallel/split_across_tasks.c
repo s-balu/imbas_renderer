@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,14 +46,14 @@ float get_rand(int seed) { return (float)rand() / RAND_MAX; }
  * O(N/NTask × log(N/NTask)) compute, and gives balance within 1-2%.
  */
 void split_across_tasks_as_slabs(float *x, float *y, float *z,
-                                  long long *NumPart,
+                                  uint64_t *NumPart,
                                   float xc, float yc, float zc,
                                   float lbox, float BoxSize)
 {
     (void)yc; (void)zc; (void)BoxSize;
 
     int i, j;
-    long long local_n = *NumPart;
+    uint64_t local_n = *NumPart;
 
     /* ----------------------------------------------------------------
      * Step 1: build a global histogram of particle x-coordinates
@@ -67,40 +68,43 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z,
      * and finds accurate equal-N splits.
      * ---------------------------------------------------------------- */
     #define NHIST 8192
-    long long *hist = (long long *)calloc(NHIST, sizeof(long long));
+    uint64_t *hist = (uint64_t *)calloc(NHIST, sizeof(uint64_t));
     if (!hist) { fprintf(stderr, "split: malloc hist failed\n"); MPI_Abort(MPI_COMM_WORLD,1); }
 
     float x_lo = xc - 0.5f * lbox;
     float x_hi = xc + 0.5f * lbox;
     float bin_inv = (float)NHIST / (x_hi - x_lo);
 
-    for (long long k = 0; k < local_n; k++) {
+    for (uint64_t k = 0; k < local_n; k++) {
         int b = (int)((x[k] - x_lo) * bin_inv);
         if (b < 0)      b = 0;
         if (b >= NHIST) b = NHIST - 1;
         hist[b]++;
     }
 
-    MPI_Allreduce(MPI_IN_PLACE, hist, NHIST, MPI_LONG_LONG_INT,
+    MPI_Allreduce(MPI_IN_PLACE, hist, NHIST, MPI_UINT64_T,
                   MPI_SUM, MPI_COMM_WORLD);
 
     /* ----------------------------------------------------------------
      * Step 2: find equal-N split points from cumulative histogram
      * ---------------------------------------------------------------- */
     /* Total particles across all tasks */
-    long long global_n = 0;
+    uint64_t global_n = 0;
     for (i = 0; i < NHIST; i++) global_n += hist[i];
 
     float *splits = (float *)malloc((NTask + 1) * sizeof(float));
     splits[0]     = x_lo;
     splits[NTask] = x_hi;
 
-    long long cumsum = 0, split_idx = 1;
+    uint64_t cumsum = 0;
+    int split_idx = 1;
     for (i = 0; i < NHIST && split_idx < NTask; i++) {
         cumsum += hist[i];
         /* Place a split when we pass the k/NTask fraction of total */
         while (split_idx < NTask &&
-               cumsum * NTask >= split_idx * global_n) {
+               cumsum >= (global_n / (uint64_t)NTask) * (uint64_t)split_idx
+                       + ((global_n % (uint64_t)NTask) * (uint64_t)split_idx
+                          + (uint64_t)NTask - 1) / (uint64_t)NTask) {
             /* Split at the right edge of this bin */
             splits[split_idx] = x_lo + (float)(i + 1) / bin_inv;
             split_idx++;
@@ -129,13 +133,17 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z,
     /* ----------------------------------------------------------------
      * Step 3: assign each local particle to a task
      * ---------------------------------------------------------------- */
-    long long *num_x     = (long long *)calloc(NTask, sizeof(long long));
-    long long *num_gather = (long long *)calloc(NTask, sizeof(long long));
-    long long **pid = (long long **)malloc(NTask * sizeof(long long *));
+    uint64_t *num_x     = (uint64_t *)calloc(NTask, sizeof(uint64_t));
+    uint64_t *num_gather = (uint64_t *)calloc(NTask, sizeof(uint64_t));
+    uint64_t **pid = (uint64_t **)malloc(NTask * sizeof(uint64_t *));
+    if (local_n > SIZE_MAX / sizeof(uint64_t)) {
+        fprintf(stderr, "split: particle index array size overflow\n");
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
     for (i = 0; i < NTask; i++)
-        pid[i] = (long long *)malloc(local_n * sizeof(long long));
+        pid[i] = (uint64_t *)malloc((size_t)local_n * sizeof(uint64_t));
 
-    for (long long k = 0; k < local_n; k++) {
+    for (uint64_t k = 0; k < local_n; k++) {
         /* Binary search for the correct slab */
         int lo = 0, hi = NTask - 1;
         while (lo < hi) {
@@ -161,24 +169,28 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z,
      * ---------------------------------------------------------------- */
     for (i = 0; i < NTask; i++) {
         if (i != ThisTask) {
-            MPI_Send(&num_x[i],      1, MPI_LONG_LONG_INT, i, ThisTask, MPI_COMM_WORLD);
-            MPI_Recv(&num_gather[i], 1, MPI_LONG_LONG_INT, i, i,        MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+            MPI_Send(&num_x[i],      1, MPI_UINT64_T, i, ThisTask, MPI_COMM_WORLD);
+            MPI_Recv(&num_gather[i], 1, MPI_UINT64_T, i, i,        MPI_COMM_WORLD, MPI_STATUS_IGNORE);
         }
     }
     num_gather[ThisTask] = num_x[ThisTask];
 
-    long long num_proc = 0;
+    uint64_t num_proc = 0;
     for (i = 0; i < NTask; i++) num_proc += num_gather[i];
 
-    long long num_tot;
-    MPI_Reduce(&num_proc, &num_tot, 1, MPI_LONG_LONG_INT, MPI_SUM, 0, MPI_COMM_WORLD);
-    MPI_Bcast(&num_tot,   1, MPI_LONG_LONG_INT, 0, MPI_COMM_WORLD);
+    uint64_t num_tot;
+    MPI_Reduce(&num_proc, &num_tot, 1, MPI_UINT64_T, MPI_SUM, 0, MPI_COMM_WORLD);
+    MPI_Bcast(&num_tot,   1, MPI_UINT64_T, 0, MPI_COMM_WORLD);
 
-    fprintf(stdout, "Task %d: will own %lld particles after redistribution "
-            "(global total %lld)\n", ThisTask, num_proc, num_tot);
+    fprintf(stdout, "Task %d: will own %" PRIu64 " particles after redistribution "
+            "(global total %" PRIu64 ")\n", ThisTask, num_proc, num_tot);
     fflush(stdout);
 
-    float *posx = (float *)malloc(num_proc * sizeof(float));
+    if (num_proc > SIZE_MAX / sizeof(float)) {
+        fprintf(stderr, "split: particle array size overflow\n");
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+    float *posx = (float *)malloc((size_t)num_proc * sizeof(float));
     float *posy = (float *)malloc(num_proc * sizeof(float));
     float *posz = (float *)malloc(num_proc * sizeof(float));
     if (!posx || !posy || !posz) {
@@ -187,10 +199,10 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z,
     }
 
     /* Copy self-owned particles */
-    long long noffset = 0;
+    uint64_t noffset = 0;
     for (j = 0; j < ThisTask; j++) noffset += num_gather[j];
-    for (j = 0; j < num_x[ThisTask]; j++) {
-        long long src = pid[ThisTask][j];
+    for (uint64_t j = 0; j < num_x[ThisTask]; j++) {
+        uint64_t src = pid[ThisTask][j];
         posx[j + noffset] = x[src];
         posy[j + noffset] = y[src];
         posz[j + noffset] = z[src];
@@ -199,7 +211,7 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z,
     /* Exchange with other tasks */
     for (i = 0; i < NTask; i++) {
         if (i == ThisTask) continue;
-        long long nsend_ll = num_x[i], nrec_ll = num_gather[i];
+        uint64_t nsend_ll = num_x[i], nrec_ll = num_gather[i];
         if (nsend_ll > INT_MAX || nrec_ll > INT_MAX) {
             fprintf(stderr, "Task %d: count to task %d exceeds INT_MAX\n", ThisTask, i);
             MPI_Abort(MPI_COMM_WORLD, 1);
@@ -231,9 +243,9 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z,
 
     /* Compute and report x-range */
     float xmin = 1e10f, xmax = -1e10f;
-    for (i = 0; i < (int)num_proc; i++) {
-        if (posx[i] < xmin) xmin = posx[i];
-        if (posx[i] > xmax) xmax = posx[i];
+    for (uint64_t k = 0; k < num_proc; k++) {
+        if (posx[k] < xmin) xmin = posx[k];
+        if (posx[k] > xmax) xmax = posx[k];
     }
 
     *NumPart = num_proc;
@@ -245,7 +257,7 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z,
     for (i = 0; i < NTask; i++) free(pid[i]);
     free(pid); free(num_x); free(num_gather);
 
-    fprintf(stdout, "Task %d: %lld particles, x∈[%g,%g] (slab [%g,%g])\n",
+    fprintf(stdout, "Task %d: %" PRIu64 " particles, x∈[%g,%g] (slab [%g,%g])\n",
             ThisTask, num_proc, xmin, xmax,
             slab_x_lo[ThisTask], slab_x_hi[ThisTask]);
     fflush(stdout);

@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +38,7 @@
 /* ------------------------------------------------------------------ */
 static void rotate_particles(const float *x, const float *y, const float *z,
                              float *rx, float *ry, float *rz,
-                             long long n,
+                             uint64_t n,
                              double cx, double cy, double cz,
                              const float axis[3], float dangle_deg, int frame)
 {
@@ -45,7 +46,7 @@ static void rotate_particles(const float *x, const float *y, const float *z,
     float ca = cosf(angle_rad), sa = sinf(angle_rad);
     float kx = axis[0], ky = axis[1], kz = axis[2];
 
-    for (long long pi = 0; pi < n; pi++) {
+    for (uint64_t pi = 0; pi < n; pi++) {
         float vx = x[pi] - (float)cx;
         float vy = y[pi] - (float)cy;
         float vz = z[pi] - (float)cz;
@@ -167,8 +168,8 @@ int main(int argc, char *argv[])
     /* Load snapshot header */
     struct sim_info header;
     memset(&header, 0, sizeof(header));
-    long long NumPart      = 0;
-    long long NumPartRead  = 0;
+    uint64_t NumPart      = 0;
+    uint64_t NumPartRead  = 0;
     char      filename[256] = "";
     int       isDistributed = 0;
 
@@ -248,7 +249,7 @@ int main(int argc, char *argv[])
     }
 
     if (ThisTask == 0) {
-        fprintf(stdout, "Plotting %lld particles (type mask 0x%x)...\n",
+        fprintf(stdout, "Plotting %" PRIu64 " particles (type mask 0x%x)...\n",
                 NumPart, (unsigned)cfg.ptype_mask);
         fflush(stdout);
     }
@@ -256,6 +257,15 @@ int main(int argc, char *argv[])
     /* Smoothing lengths (SPH mode) or NULL (CIC mode) */
     float *smoothing_length =
         compute_smoothing_lengths(&cfg, x, y, z, NumPart, xc, yc, zc);
+#ifdef KERNEL_SMOOTHING
+    if (!smoothing_length) {
+        fprintf(stderr, "Cannot allocate smoothing lengths\n");
+#ifdef ENABLE_MPI
+        MPI_Abort(MPI_COMM_WORLD, 1);
+#endif
+        return 1;
+    }
+#endif
 
     /* ---- Allocate image buffers ---- */
     float *data        = (float *)calloc(IMAGE_DIMENSIONX * IMAGE_DIMENSIONY,
@@ -314,7 +324,7 @@ int main(int argc, char *argv[])
             }
             
             /* Re-select view volume after reloading */
-            long long NP = NumPartRead;
+            uint64_t NP = NumPartRead;
             select_particles(x, y, z, ptype, header.BoxSize, NP,
                              xc, yc, zc, cfg.lbox, cfg.ptype_mask, &NumPart);
         }

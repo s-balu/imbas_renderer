@@ -1,3 +1,4 @@
+#include <inttypes.h>
 /*
  * load_particles.c — snapshot reading and position interpolation.
  *
@@ -48,6 +49,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <limits.h>
 
 #include "load_particles.h"
 #include "args.h"
@@ -58,10 +60,15 @@
 /* Internal helpers                                                     */
 /* ================================================================== */
 
-static int alloc_particle_arrays(long long n,
+static int alloc_particle_arrays(uint64_t n,
                                  float **x, float **y, float **z, int **ptype)
 {
-    *x     = (float *)malloc(sizeof(float) * n);
+    if (n > SIZE_MAX / sizeof(float) ||
+        n > SIZE_MAX / sizeof(int)) {
+        fprintf(stderr, "load_particles: particle array size overflow\n");
+        return -1;
+    }
+    *x     = (float *)malloc(sizeof(float) * (size_t)n);
     *y     = (float *)malloc(sizeof(float) * n);
     *z     = (float *)malloc(sizeof(float) * n);
     *ptype = (int   *)malloc(sizeof(int)   * n);
@@ -74,10 +81,14 @@ static int alloc_particle_arrays(long long n,
     return 0;
 }
 
-static int alloc_velocity_arrays(long long n,
+static int alloc_velocity_arrays(uint64_t n,
                                  float **vx, float **vy, float **vz)
 {
-    *vx = (float *)malloc(sizeof(float) * n);
+    if (n > SIZE_MAX / sizeof(float)) {
+        fprintf(stderr, "load_particles: velocity array size overflow\n");
+        return -1;
+    }
+    *vx = (float *)malloc(sizeof(float) * (size_t)n);
     *vy = (float *)malloc(sizeof(float) * n);
     *vz = (float *)malloc(sizeof(float) * n);
     if (!*vx || !*vy || !*vz) {
@@ -89,12 +100,18 @@ static int alloc_velocity_arrays(long long n,
     return 0;
 }
 
-static long long count_header_particles(const struct sim_info *header)
+static int count_header_particles(const struct sim_info *header, uint64_t *total)
 {
-    long long n = 0;
-    for (int t = 0; t < header->num_types; t++)
+    uint64_t n = 0;
+    for (int t = 0; t < header->num_types; t++) {
+        if (header->nall[t] > UINT64_MAX - n) {
+            fprintf(stderr, "load_particles: particle total exceeds uint64_t range\n");
+            return -1;
+        }
         n += header->nall[t];
-    return n;
+    }
+    *total = n;
+    return 0;
 }
 
 /* Wrap position into [0, L) */
@@ -125,7 +142,7 @@ static inline float wrap_disp(float d, float half, float L)
  */
 typedef struct {
     uint64_t id;
-    uint32_t idx;   /* original index; safe for up to 4G particles */
+    uint64_t idx;   /* original index; preserve large snapshot indices */
 } id_index_t;
 
 /*
@@ -138,11 +155,12 @@ typedef struct {
  * Cost: O(8*n) passes, ~8n bytes working space.
  * For n=16M: ~128M iterations, ~128 MB working buffer, ~0.5 s.
  */
-static int radix_sort_id_index(id_index_t *arr, long long n)
+static int radix_sort_id_index(id_index_t *arr, uint64_t n)
 {
-    id_index_t *tmp = (id_index_t *)malloc(sizeof(id_index_t) * n);
+    if (n > SIZE_MAX / sizeof(id_index_t)) return -1;
+    id_index_t *tmp = (id_index_t *)malloc(sizeof(id_index_t) * (size_t)n);
     if (!tmp) {
-        fprintf(stderr, "radix_sort: malloc failed for %lld elements\n", n);
+        fprintf(stderr, "radix_sort: malloc failed for %" PRIu64 " elements\n", n);
         return -1;
     }
 
@@ -151,18 +169,18 @@ static int radix_sort_id_index(id_index_t *arr, long long n)
         int shift = pass * 8;
 
         /* Count occurrences of each byte value */
-        long long count[256] = {0};
-        for (long long i = 0; i < n; i++)
+        uint64_t count[256] = {0};
+        for (uint64_t i = 0; i < n; i++)
             count[(arr[i].id >> shift) & 0xFF]++;
 
         /* Prefix sum → starting positions */
-        long long pos[256];
+        uint64_t pos[256];
         pos[0] = 0;
         for (int b = 1; b < 256; b++)
             pos[b] = pos[b-1] + count[b-1];
 
         /* Scatter into tmp */
-        for (long long i = 0; i < n; i++) {
+        for (uint64_t i = 0; i < n; i++) {
             int bucket = (arr[i].id >> shift) & 0xFF;
             tmp[pos[bucket]++] = arr[i];
         }
@@ -208,15 +226,15 @@ static int radix_sort_id_index(id_index_t *arr, long long n)
 static int reorder_by_id(const char    *snap_root,
                          int            num_files,
                          const id_index_t *ref_sorted,  /* sorted by ID */
-                         long long      n_ref,
+                         uint64_t      n_ref,
                          float         *x_out,
                          float         *y_out,
                          float         *z_out,
                          int           *pt_out,
-                         long long     *n_matched)
+                         uint64_t     *n_matched)
 {
     /* ---- Read this snapshot's positions and IDs ---- */
-    long long nRead = 0;
+    uint64_t nRead = 0;
 
     /* Allocate temporary position + ID arrays for this snapshot */
     float    *xR = (float    *)malloc(sizeof(float)    * n_ref);
@@ -237,7 +255,7 @@ static int reorder_by_id(const char    *snap_root,
      */
     read_particles_from_hdf5(snap_root,
                              xR, yR, zR,
-                             (unsigned long long *)idR,
+                             idR,
                              ptR,
                              -1,      /* ptype_mask */
                              &nRead);
@@ -249,9 +267,9 @@ static int reorder_by_id(const char    *snap_root,
         free(xR); free(yR); free(zR); free(ptR); free(idR);
         return -1;
     }
-    for (long long i = 0; i < nRead; i++) {
+    for (uint64_t i = 0; i < nRead; i++) {
         sorted[i].id  = idR[i];
-        sorted[i].idx = (uint32_t)i;
+        sorted[i].idx = (uint64_t)i;
     }
     free(idR);   /* no longer needed after packing into sorted[] */
 
@@ -271,19 +289,19 @@ static int reorder_by_id(const char    *snap_root,
     memset(x_out,  0, sizeof(float) * n_ref);
     memset(y_out,  0, sizeof(float) * n_ref);
     memset(z_out,  0, sizeof(float) * n_ref);
-    for (long long i = 0; i < n_ref; i++) pt_out[i] = -1;
+    for (uint64_t i = 0; i < n_ref; i++) pt_out[i] = -1;
 
-    long long j = 0;   /* pointer into sorted (this snapshot) */
-    for (long long i = 0; i < n_ref && j < nRead; i++) {
+    uint64_t j = 0;   /* pointer into sorted (this snapshot) */
+    for (uint64_t i = 0; i < n_ref && j < nRead; i++) {
         uint64_t ref_id = ref_sorted[i].id;
 
         /* Advance j until sorted[j].id >= ref_id */
         while (j < nRead && sorted[j].id < ref_id) j++;
 
         if (j < nRead && sorted[j].id == ref_id) {
-            uint32_t src = sorted[j].idx;
+            uint64_t src = sorted[j].idx;
             /* ref_sorted[i].idx is the output position in the reference ordering */
-            uint32_t dst = ref_sorted[i].idx;
+            uint64_t dst = ref_sorted[i].idx;
             x_out[dst]  = xR[src];
             y_out[dst]  = yR[src];
             z_out[dst]  = zR[src];
@@ -304,7 +322,7 @@ static int reorder_by_id(const char    *snap_root,
 
 int load_snapshot_header(cli_args_t      *cfg,
                          struct sim_info *header,
-                         long long       *NumPart,
+                         uint64_t       *NumPart,
                          char            *filename_out,
                          int             *isDistributed_out)
 {
@@ -363,7 +381,7 @@ int load_snapshot_header(cli_args_t      *cfg,
 
     if (ThisTask == 0) {
         fprintf(stdout, "Number of files: %d\n",       header->NumFiles);
-        fprintf(stdout, "Number of particles: %lld\n", *NumPart);
+        fprintf(stdout, "Number of particles: %" PRIu64 "\n", *NumPart);
         fprintf(stdout, "Time/Expansion Factor: %g\n", header->time);
         fflush(stdout);
     }
@@ -381,9 +399,11 @@ int load_particles(const cli_args_t      *cfg,
                    float                **y,
                    float                **z,
                    int                  **ptype,
-                   long long             *NumPartRead_out)
+                   uint64_t             *NumPartRead_out)
 {
-    long long NumPart = count_header_particles(header);
+    uint64_t NumPart;
+    if (count_header_particles(header, &NumPart) != 0) return -1;
+    if (NumPart > SIZE_MAX / sizeof(id_index_t)) return -1;
 
     if (alloc_particle_arrays(NumPart, x, y, z, ptype) != 0)
         return -1;
@@ -408,7 +428,7 @@ int load_particles(const cli_args_t      *cfg,
         read_particles_from_gadget_binary(cfg->file_root, *x, *y, *z, *ptype,
                                            header->NumFiles, NumPartRead_out);
 
-    fprintf(stdout, "NumPart: %llu\tNumPartRead: %llu\n",
+    fprintf(stdout, "NumPart: %" PRIu64 "\tNumPartRead: %" PRIu64 "\n",
             NumPart, *NumPartRead_out);
     fflush(stdout);
 
@@ -419,7 +439,7 @@ int load_particles(const cli_args_t      *cfg,
         fprintf(stdout, "Linear interpolation: frac=%.4f  dt=%.4g  scale=%.4g\n",
                 cfg->interp_frac, cfg->snap_dt, scale);
         fflush(stdout);
-        for (long long k = 0; k < *NumPartRead_out; k++) {
+        for (uint64_t k = 0; k < *NumPartRead_out; k++) {
             (*x)[k] += scale * vx[k];
             (*y)[k] += scale * vy[k];
             (*z)[k] += scale * vz[k];
@@ -439,9 +459,11 @@ int load_particles_hermite(const cli_args_t      *cfg,
                            float                **y,
                            float                **z,
                            int                  **ptype,
-                           long long             *NumPartRead_out)
+                           uint64_t             *NumPartRead_out)
 {
-    long long NumPart = count_header_particles(header);
+    uint64_t NumPart;
+    if (count_header_particles(header, &NumPart) != 0) return -1;
+    if (NumPart > SIZE_MAX / sizeof(id_index_t)) return -1;
 
     float *xA = NULL, *yA = NULL, *zA = NULL;
     float *xB = NULL, *yB = NULL, *zB = NULL;
@@ -468,7 +490,7 @@ int load_particles_hermite(const cli_args_t      *cfg,
         free(xB); free(yB); free(zB); free(ptB); return -1;
     }
     // First read snapshot A
-    long long nReadA = 0, nReadB = 0;
+    uint64_t nReadA = 0, nReadB = 0;
 
     uint64_t *idA = (uint64_t *)malloc(sizeof(uint64_t) * NumPart);
     if (!idA) {
@@ -480,7 +502,7 @@ int load_particles_hermite(const cli_args_t      *cfg,
         fprintf(stdout, "Reading snapshot A: %s\n", cfg->snap_a); fflush(stdout);
     }
     read_particles_from_hdf5(cfg->snap_a, xA, yA, zA,
-                              (unsigned long long *)idA,
+                              idA,
                               ptA,
                               header->NumFiles, &nReadA);
 
@@ -490,14 +512,14 @@ int load_particles_hermite(const cli_args_t      *cfg,
         fprintf(stderr, "hermite3: malloc failed for ref_sorted\n");
         free(idA); return -1;
     }
-    for (long long i = 0; i < nReadA; i++) {
+    for (uint64_t i = 0; i < nReadA; i++) {
         ref_sorted[i].id  = idA[i];
-        ref_sorted[i].idx = (uint32_t)i;
+        ref_sorted[i].idx = (uint64_t)i;
     }
     free(idA);
     
     if (ThisTask == 0) {
-        fprintf(stdout, "Sorting %lld particles by ID...\n", nReadA);
+        fprintf(stdout, "Sorting %" PRIu64 " particles by ID...\n", nReadA);
         fflush(stdout);
     }
     if (radix_sort_id_index(ref_sorted, nReadA) != 0) {
@@ -507,7 +529,7 @@ int load_particles_hermite(const cli_args_t      *cfg,
     // Now do snapshot B
     struct sim_info headerB;
     memset(&headerB, 0, sizeof(headerB));
-    long long NumPartB = 0;
+    uint64_t NumPartB = 0;
     char filenameB[256] = "";
     int isDistB = 0;
     check_input_filenames(filenameB, cfg->snap_b, cfg->isHDF5, &isDistB);
@@ -516,13 +538,13 @@ int load_particles_hermite(const cli_args_t      *cfg,
     if (NumPartB != NumPart)
         fprintf(stderr,
                 "load_particles_hermite: particle count mismatch — "
-                "snap_a has %lld, snap_b has %lld\n", NumPart, NumPartB);
+                "snap_a has %" PRIu64 ", snap_b has %" PRIu64 "\n", NumPart, NumPartB);
 
     if (ThisTask == 0) {
         fprintf(stdout, "Reading snapshot B: %s\n", cfg->snap_b); fflush(stdout);
     }
     
-    long long nMatchB = 0;
+    uint64_t nMatchB = 0;
     if (reorder_by_id(cfg->snap_b, headerB.NumFiles,
                       ref_sorted, nReadA,
                       xB, yB, zB, ptB, &nMatchB) != 0) {
@@ -534,13 +556,13 @@ int load_particles_hermite(const cli_args_t      *cfg,
     *NumPartRead_out = nReadA;
     
     if (ThisTask == 0) {
-        fprintf(stdout, "  matched %lld / %lld particles from B\n",
+        fprintf(stdout, "  matched %" PRIu64 " / %" PRIu64 " particles from B\n",
                 nMatchB, nReadA);
         fflush(stdout);
     }
     
     if (ThisTask == 0) {
-        fprintf(stdout, "snap_a read: %lld  snap_b read: %lld\n", nReadA, nMatchB);
+        fprintf(stdout, "snap_a read: %" PRIu64 "  snap_b read: %" PRIu64 "\n", nReadA, nMatchB);
         fflush(stdout);
     }
 
@@ -563,7 +585,7 @@ int load_particles_hermite(const cli_args_t      *cfg,
         fflush(stdout);
     }
     
-    for (long long k = 0; k < *NumPartRead_out; k++) {
+    for (uint64_t k = 0; k < *NumPartRead_out; k++) {
         if (ptB[k] == -1) {
             (*x)[k] = xA[k];
             (*y)[k] = yA[k];
@@ -609,7 +631,7 @@ int load_particles_hermite(const cli_args_t      *cfg,
 static int read_snap_header_only(const char      *root,
                                  int              isHDF5,
                                  struct sim_info *hdr,
-                                 long long       *npart)
+                                 uint64_t       *npart)
 {
     char fname[512] = "";
     int  isDist = 0;
@@ -629,7 +651,7 @@ int load_particles_hermite3(const cli_args_t      *cfg,
                             float                **y,
                             float                **z,
                             int                  **ptype,
-                            long long             *NumPartRead_out)
+                            uint64_t             *NumPartRead_out)
 {
     /*
      * Snapshots:
@@ -660,7 +682,9 @@ int load_particles_hermite3(const cli_args_t      *cfg,
      * On memory-constrained systems omit snap_next (3-snap mode).
      */
 
-    long long NumPart = count_header_particles(header);
+    uint64_t NumPart;
+    if (count_header_particles(header, &NumPart) != 0) return -1;
+    if (NumPart > SIZE_MAX / sizeof(id_index_t)) return -1;
     float     BoxSize = (float)header->BoxSize;
     float     half    = 0.5f * BoxSize;
     int       has_next = (cfg->snap_next[0] != '\0');
@@ -713,11 +737,11 @@ int load_particles_hermite3(const cli_args_t      *cfg,
         FREE_ALL(); return -1;
     }
 
-    long long nReadA = 0;
+    uint64_t nReadA = 0;
     
     read_particles_from_hdf5(cfg->snap_a,
                              xA, yA, zA,
-                             (unsigned long long *)idA,  /* Add this cast */
+                             idA,
                              ptA,
                              header->NumFiles, &nReadA);
 //    read_particles_from_hdf5(cfg->snap_a,
@@ -731,14 +755,14 @@ int load_particles_hermite3(const cli_args_t      *cfg,
         fprintf(stderr, "hermite3: malloc failed for ref_sorted\n");
         free(idA); FREE_ALL(); return -1;
     }
-    for (long long i = 0; i < nReadA; i++) {
+    for (uint64_t i = 0; i < nReadA; i++) {
         ref_sorted[i].id  = idA[i];
-        ref_sorted[i].idx = (uint32_t)i;
+        ref_sorted[i].idx = (uint64_t)i;
     }
     free(idA);
 
     if (ThisTask == 0) {
-        fprintf(stdout, "Sorting %lld particles by ID...\n", nReadA);
+        fprintf(stdout, "Sorting %" PRIu64 " particles by ID...\n", nReadA);
         fflush(stdout);
     }
     if (radix_sort_id_index(ref_sorted, nReadA) != 0) {
@@ -769,10 +793,10 @@ int load_particles_hermite3(const cli_args_t      *cfg,
     }
 
     struct sim_info hdrP;
-    long long npartP = 0;
+    uint64_t npartP = 0;
     read_snap_header_only(cfg->snap_prev, cfg->isHDF5, &hdrP, &npartP);
 
-    long long nMatchP = 0;
+    uint64_t nMatchP = 0;
     if (reorder_by_id(cfg->snap_prev, hdrP.NumFiles,
                       ref_sorted, nReadA,
                       xP, yP, zP, ptP, &nMatchP) != 0) {
@@ -781,7 +805,7 @@ int load_particles_hermite3(const cli_args_t      *cfg,
     sim_info_free(&hdrP);
 
     if (ThisTask == 0) {
-        fprintf(stdout, "  matched %lld / %lld particles from P\n",
+        fprintf(stdout, "  matched %" PRIu64 " / %" PRIu64 " particles from P\n",
                 nMatchP, nReadA);
         fflush(stdout);
     }
@@ -795,10 +819,10 @@ int load_particles_hermite3(const cli_args_t      *cfg,
     }
 
     struct sim_info hdrB;
-    long long npartB = 0;
+    uint64_t npartB = 0;
     read_snap_header_only(cfg->snap_b, cfg->isHDF5, &hdrB, &npartB);
 
-    long long nMatchB = 0;
+    uint64_t nMatchB = 0;
     if (reorder_by_id(cfg->snap_b, hdrB.NumFiles,
                       ref_sorted, nReadA,
                       xB, yB, zB, ptB, &nMatchB) != 0) {
@@ -807,7 +831,7 @@ int load_particles_hermite3(const cli_args_t      *cfg,
     sim_info_free(&hdrB);
 
     if (ThisTask == 0) {
-        fprintf(stdout, "  matched %lld / %lld particles from B\n",
+        fprintf(stdout, "  matched %" PRIu64 " / %" PRIu64 " particles from B\n",
                 nMatchB, nReadA);
         fflush(stdout);
     }
@@ -822,10 +846,10 @@ int load_particles_hermite3(const cli_args_t      *cfg,
         }
 
         struct sim_info hdrN;
-        long long npartN = 0;
+        uint64_t npartN = 0;
         read_snap_header_only(cfg->snap_next, cfg->isHDF5, &hdrN, &npartN);
 
-        long long nMatchN = 0;
+        uint64_t nMatchN = 0;
         if (reorder_by_id(cfg->snap_next, hdrN.NumFiles,
                           ref_sorted, nReadA,
                           xN, yN, zN, ptN, &nMatchN) != 0) {
@@ -834,7 +858,7 @@ int load_particles_hermite3(const cli_args_t      *cfg,
         sim_info_free(&hdrN);
 
         if (ThisTask == 0) {
-            fprintf(stdout, "  matched %lld / %lld particles from N\n",
+            fprintf(stdout, "  matched %" PRIu64 " / %" PRIu64 " particles from N\n",
                     nMatchN, nReadA);
             fflush(stdout);
         }
@@ -867,10 +891,10 @@ int load_particles_hermite3(const cli_args_t      *cfg,
         fflush(stdout);
     }
 
-    long long nwx0=0, nwy0=0, nwz0=0;
-    long long nwx1=0, nwy1=0, nwz1=0;
+    uint64_t nwx0=0, nwy0=0, nwz0=0;
+    uint64_t nwx1=0, nwy1=0, nwz1=0;
 
-    for (long long k = 0; k < nReadA; k++) {
+    for (uint64_t k = 0; k < nReadA; k++) {
         /* Tangent at A (m0): centred difference over [P, A] */
         float dx0 = xA[k] - xP[k];
         float dy0 = yA[k] - yP[k];
@@ -939,8 +963,8 @@ int load_particles_hermite3(const cli_args_t      *cfg,
 
     if (ThisTask == 0) {
         fprintf(stdout,
-                "Wraps m0: x=%lld y=%lld z=%lld\n"
-                "Wraps m1: x=%lld y=%lld z=%lld\n",
+                "Wraps m0: x=%" PRIu64 " y=%" PRIu64 " z=%" PRIu64 "\n"
+                "Wraps m1: x=%" PRIu64 " y=%" PRIu64 " z=%" PRIu64 "\n",
                 nwx0, nwy0, nwz0, nwx1, nwy1, nwz1);
         fflush(stdout);
     }
@@ -969,7 +993,7 @@ int load_particles_hermite3(const cli_args_t      *cfg,
         fflush(stdout);
     }
 
-    for (long long k = 0; k < nReadA; k++) {
+    for (uint64_t k = 0; k < nReadA; k++) {
         float px = h00*xA[k] + h10*xP[k] + h01*xB[k] + h11*xN[k];
         float py = h00*yA[k] + h10*yP[k] + h01*yB[k] + h11*yN[k];
         float pz = h00*zA[k] + h10*zP[k] + h01*zB[k] + h11*zN[k];

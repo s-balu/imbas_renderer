@@ -7,7 +7,7 @@
  * Design goals vs v1:
  *   - Zero per-node malloc during build (in-place partial sort)
  *   - Iterative KNN search (explicit stack, no recursion overhead)
- *   - Nodes packed tightly: 32 bytes each, fits ~500K nodes in 16MB L3
+ *   - Nodes stored in a flat array with 64-bit particle ranges
  *   - Children at 2i+1, 2i+2 — no pointer chasing
  *
  * Build: O(N log N), ~1-2s for 6.65M particles
@@ -26,19 +26,19 @@
 #define KD_NDIM 3
 #endif
 
-/* 32-byte node — two nodes per cache line */
+/* Particle ranges are uint64_t; node indices address allocated memory. */
 typedef struct {
-    float lo[KD_NDIM];   /* AABB min  12 bytes */
-    int   start;         /*            4 bytes */
-    float hi[KD_NDIM];   /* AABB max  12 bytes */
-    int   count;         /*            4 bytes */
-} kd_node_t;             /*           32 bytes total */
+    float lo[KD_NDIM];
+    float hi[KD_NDIM];
+    uint64_t start;
+    uint64_t count;
+} kd_node_t;
 
 typedef struct {
     kd_node_t *nodes;
-    float     *pos;      /* AoS: [x0,y0,z0, x1,y1,z1, ...], sorted in-place */
-    int        n_nodes;
-    int        n_pts;
+    float *pos;       /* AoS rows, sorted in-place */
+    size_t n_nodes;
+    uint64_t n_pts;
 } kd_tree_t;
 
 /* ------------------------------------------------------------------ */
@@ -46,12 +46,13 @@ typedef struct {
 /* Rearranges rows of pos[start..start+count) so that rows [start..    */
 /* start+count/2) have dim-coord <= median and rest have >= median.    */
 /* ------------------------------------------------------------------ */
-static void kd_nth_row(float *pos, int start, int count, int dim)
+static void kd_nth_row(float *pos, uint64_t start, uint64_t count, int dim)
 {
-    int lo = 0, hi = count - 1, k = count / 2;
+    /* j may become -1 during partitioning. Allocatable float rows fit int64_t. */
+    int64_t lo = 0, hi = (int64_t)count - 1, k = (int64_t)(count / 2);
     while (lo < hi) {
         /* Median-of-3 pivot */
-        int mid = lo + (hi - lo) / 2;
+        int64_t mid = lo + (hi - lo) / 2;
         float plo = pos[(start+lo) *KD_NDIM+dim];
         float pmid= pos[(start+mid)*KD_NDIM+dim];
         float phi = pos[(start+hi) *KD_NDIM+dim];
@@ -62,7 +63,7 @@ static void kd_nth_row(float *pos, int start, int count, int dim)
         else if (phi <= plo && plo <= pmid) pivot = plo;
         else pivot = phi;
 
-        int i = lo, j = hi;
+        int64_t i = lo, j = hi;
         while (i <= j) {
             while (pos[(start+i)*KD_NDIM+dim] < pivot) i++;
             while (pos[(start+j)*KD_NDIM+dim] > pivot) j--;
@@ -82,11 +83,11 @@ static void kd_nth_row(float *pos, int start, int count, int dim)
     }
 }
 
-static void kd_compute_bbox(const float *pos, int start, int count,
+static void kd_compute_bbox(const float *pos, uint64_t start, uint64_t count,
                               float *lo, float *hi)
 {
     for (int d = 0; d < KD_NDIM; d++) lo[d] = hi[d] = pos[start*KD_NDIM+d];
-    for (int i = start+1; i < start+count; i++)
+    for (uint64_t i = start+1; i < start+count; i++)
         for (int d = 0; d < KD_NDIM; d++) {
             float v = pos[i*KD_NDIM+d];
             if (v < lo[d]) lo[d] = v;
@@ -95,29 +96,35 @@ static void kd_compute_bbox(const float *pos, int start, int count,
 }
 
 /* Iterative build using an explicit stack of (node_idx, start, count) */
-typedef struct { int node; int start; int count; } build_task_t;
+typedef struct { size_t node; uint64_t start; uint64_t count; } build_task_t;
 
-static kd_tree_t *kd_build(float *pos, int n_pts)
+static kd_tree_t *kd_build(float *pos, uint64_t n_pts)
 {
+    if (n_pts == 0 || n_pts > SIZE_MAX / (KD_NDIM * sizeof(float))) return NULL;
     kd_tree_t *tree = (kd_tree_t *)malloc(sizeof(kd_tree_t));
+    if (!tree) return NULL;
     tree->n_pts = n_pts;
     tree->pos   = pos;
 
     /* Compute max depth and allocate node array */
     int max_depth = 1;
-    { int n = n_pts; while (n > KD_LEAF_SIZE) { n = (n+1)/2; max_depth++; } }
-    tree->n_nodes = 1 << max_depth;  /* complete binary tree upper bound */
+    { uint64_t n = n_pts; while (n > KD_LEAF_SIZE) { n = (n+1)/2; max_depth++; } }
+    tree->n_nodes = (size_t)1 << max_depth;  /* complete binary tree upper bound */
+    if (tree->n_nodes > SIZE_MAX / sizeof(kd_node_t)) { free(tree); return NULL; }
     tree->nodes = (kd_node_t *)calloc(tree->n_nodes, sizeof(kd_node_t));
+    if (!tree->nodes) { free(tree); return NULL; }
 
     /* Build stack */
     int stack_cap = max_depth * 4 + 16;
     build_task_t *stack = (build_task_t *)malloc(stack_cap * sizeof(build_task_t));
+    if (!stack) { free(tree->nodes); free(tree); return NULL; }
     int sp = 0;
     stack[sp++] = (build_task_t){0, 0, n_pts};
 
     while (sp > 0) {
         build_task_t t = stack[--sp];
-        int ni = t.node, s = t.start, cnt = t.count;
+        size_t ni = t.node;
+        uint64_t s = t.start, cnt = t.count;
         kd_node_t *node = &tree->nodes[ni];
         node->start = s;
         node->count = cnt;
@@ -133,12 +140,12 @@ static kd_tree_t *kd_build(float *pos, int n_pts)
             if (span > best_span) { best_span = span; best_dim = d; }
         }
 
-        int left_cnt  = cnt / 2;
-        int right_cnt = cnt - left_cnt;
+        uint64_t left_cnt = cnt / 2;
+        uint64_t right_cnt = cnt - left_cnt;
         kd_nth_row(pos, s, cnt, best_dim);
 
-        int left_ni  = 2*ni + 1;
-        int right_ni = 2*ni + 2;
+        size_t left_ni  = 2*ni + 1;
+        size_t right_ni = 2*ni + 2;
 
         /* Grow stack if needed */
         if (sp + 2 >= stack_cap) {
@@ -216,16 +223,16 @@ static float kd_knn(const kd_tree_t *tree, const float *q,
     float worst = 1e30f;
 
     /* Iterative traversal stack: stores node indices */
-    int stack[KD_STACK_SIZE];
+    size_t stack[KD_STACK_SIZE];
     int sp = 0;
     stack[sp++] = 0;
 
     const kd_node_t *nodes = tree->nodes;
     const float     *pos   = tree->pos;
-    int              n_nodes = tree->n_nodes;
+    size_t           n_nodes = tree->n_nodes;
 
     while (sp > 0) {
-        int ni = stack[--sp];
+        size_t ni = stack[--sp];
         if (ni >= n_nodes) continue;
         const kd_node_t *node = &nodes[ni];
         if (node->count == 0) continue;
@@ -234,8 +241,8 @@ static float kd_knn(const kd_tree_t *tree, const float *q,
         float min_r2 = kd_aabb_min_r2(node->lo, node->hi, q);
         if (heap_count == k && min_r2 >= worst) continue;
 
-        int left  = 2*ni + 1;
-        int right = 2*ni + 2;
+        size_t left = 2*ni + 1;
+        size_t right = 2*ni + 2;
         int is_leaf = (left >= n_nodes ||
                        nodes[left].count == 0) &&
                       (right >= n_nodes ||
@@ -244,8 +251,8 @@ static float kd_knn(const kd_tree_t *tree, const float *q,
         if (is_leaf || node->count <= KD_LEAF_SIZE) {
             /* Leaf: check all particles */
             const float *p = pos + (size_t)node->start * KD_NDIM;
-            int cnt = node->count;
-            for (int i = 0; i < cnt; i++, p += KD_NDIM) {
+            uint64_t cnt = node->count;
+            for (uint64_t i = 0; i < cnt; i++, p += KD_NDIM) {
                 float r2 = 0.0f;
                 for (int d = 0; d < KD_NDIM; d++) {
                     float diff = q[d] - p[d]; r2 += diff*diff;
@@ -263,7 +270,7 @@ static float kd_knn(const kd_tree_t *tree, const float *q,
                         : 1e30f;
             if (sp + 2 >= KD_STACK_SIZE) {
                 /* Stack overflow safety: fall back to nearer child only */
-                int near = (dl <= dr) ? left : right;
+                size_t near = (dl <= dr) ? left : right;
                 if (near < n_nodes && nodes[near].count > 0)
                     stack[sp++] = near;
             } else if (dl <= dr) {

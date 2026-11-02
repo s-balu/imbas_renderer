@@ -21,7 +21,7 @@
 struct tree_node    *add_to_node(struct tree_node *, float, float, float);
 struct tree_node_nd *add_to_node_nd(struct tree_node_nd *, float *,
                                      float *, float *);
-void make_tree(struct point *, int, struct tree_node_nd **);
+void make_tree(struct point *, uint64_t, struct tree_node_nd **);
 
 /* ------------------------------------------------------------------ */
 /* Tree walking (walk_tree.c)                                           */
@@ -32,10 +32,10 @@ void get_multiple_nodes_nd_flat(struct tree_node_nd *, const float *,
                                  float, ngb_buf_t *);
 
 /* Potential/density estimation */
-void get_distance_to_nth_nearest_neighbour(struct point *, int, int,
+void get_distance_to_nth_nearest_neighbour(struct point *, uint64_t, int,
                                             struct tree_node_nd *);
-void get_kernel_density_estimate(struct point *, int, struct tree_node_nd *);
-void get_potential_estimate(struct point *, int, struct tree_node_nd *);
+void get_kernel_density_estimate(struct point *, uint64_t, struct tree_node_nd *);
+void get_potential_estimate(struct point *, uint64_t, struct tree_node_nd *);
 
 /* Internal walk functions (used within walk_tree.c) */
 void sweep_over_nodes_nd(struct tree_node_nd *, float *, float,

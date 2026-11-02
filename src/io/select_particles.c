@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "header.h"
@@ -15,11 +16,11 @@
  * of particles that passed.
  */
 void select_particles(float *x, float *y, float *z, int *ptype,
-                      double BoxSize, long long NumPart,
+                      double BoxSize, uint64_t NumPart,
                       float xc, float yc, float zc, float lbox,
-                      int ptype_mask, long long *NumPartKeep)
+                      int ptype_mask, uint64_t *NumPartKeep)
 {
-    long long i;
+    uint64_t i;
     int j;
     int ix, iy, iz;
     float dx[3];
@@ -61,7 +62,7 @@ void select_particles(float *x, float *y, float *z, int *ptype,
         }
     }
 
-    fprintf(stdout, "Selected %lld particles (mask 0x%x)\n",
+    fprintf(stdout, "Selected %" PRIu64 " particles (mask 0x%x)\n",
             *NumPartKeep, (unsigned)ptype_mask);
     fflush(stdout);
 }

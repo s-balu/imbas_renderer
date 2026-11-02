@@ -240,11 +240,11 @@ static void nth_element_float(float *arr, int n, int k)
 /* ================================================================== */
 /* get_distance_to_nth_nearest_neighbour                                */
 /* ================================================================== */
-void get_distance_to_nth_nearest_neighbour(struct point *P, int num_pts,
+void get_distance_to_nth_nearest_neighbour(struct point *P, uint64_t num_pts,
                                             int num_ngb,
                                             struct tree_node_nd *root)
 {
-    int i;
+    uint64_t i;
 
     /*
      * Estimate mean inter-particle separation.
@@ -293,11 +293,11 @@ void get_distance_to_nth_nearest_neighbour(struct point *P, int num_pts,
 #pragma omp parallel num_threads(NThreads) private(i)
     {
         int tid     = omp_get_thread_num();
-        int i_start = (long long)tid       * num_pts / NThreads;
-        int i_end   = (long long)(tid + 1) * num_pts / NThreads;
+        uint64_t i_start = (uint64_t)tid       * num_pts / NThreads;
+        uint64_t i_end = (uint64_t)(tid + 1) * num_pts / NThreads;
 #else
     {
-        int i_start = 0, i_end = num_pts;
+        uint64_t i_start = 0, i_end = num_pts;
 #endif
 
         ngb_buf_t *buf = ngb_buf_alloc(num_ngb);
@@ -378,12 +378,12 @@ void get_distance_to_nth_nearest_neighbour(struct point *P, int num_pts,
 /* ================================================================== */
 /* get_kernel_density_estimate                                          */
 /* ================================================================== */
-void get_kernel_density_estimate(struct point *P, int num_pts,
+void get_kernel_density_estimate(struct point *P, uint64_t num_pts,
                                   struct tree_node_nd *root)
 {
     ngb_buf_t *buf = ngb_buf_alloc(64);
 
-    for (int i = 0; i < num_pts; i++) {
+    for (uint64_t i = 0; i < num_pts; i++) {
         float x0 = P[i].pos[0];
 #if NDIM >= 2
         float x1 = P[i].pos[1];
@@ -422,7 +422,7 @@ void get_kernel_density_estimate(struct point *P, int num_pts,
 /* ================================================================== */
 /* get_potential_estimate                                               */
 /* ================================================================== */
-void get_potential_estimate(struct point *P, int num_pts,
+void get_potential_estimate(struct point *P, uint64_t num_pts,
                              struct tree_node_nd *root)
 {
     int count = 0, ncount = 0;

@@ -42,7 +42,7 @@
 
 int load_snapshot_header(cli_args_t      *cfg,
                          struct sim_info *header,
-                         long long       *NumPart,
+                         uint64_t       *NumPart,
                          char            *filename_out,
                          int             *isDistributed_out);
 
@@ -57,7 +57,7 @@ int load_particles(const cli_args_t      *cfg,
                    float                **y,
                    float                **z,
                    int                  **ptype,
-                   long long             *NumPartRead_out);
+                   uint64_t             *NumPartRead_out);
 
 /* ------------------------------------------------------------------ */
 /* Two-snapshot Hermite (index-matched, finite-difference tangents)    */
@@ -69,7 +69,7 @@ int load_particles_hermite(const cli_args_t      *cfg,
                            float                **y,
                            float                **z,
                            int                  **ptype,
-                           long long             *NumPartRead_out);
+                           uint64_t             *NumPartRead_out);
 
 /* ------------------------------------------------------------------ */
 /* Three-snapshot Catmull-Rom Hermite (ID-matched)                     */
@@ -81,6 +81,6 @@ int load_particles_hermite3(const cli_args_t      *cfg,
                             float                **y,
                             float                **z,
                             int                  **ptype,
-                            long long             *NumPartRead_out);
+                            uint64_t             *NumPartRead_out);
 
 #endif /* LOAD_PARTICLES_H */
