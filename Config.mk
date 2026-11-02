@@ -2,8 +2,9 @@
 # imbas_renderer — Config.mk
 # =============================================================================
 
-ENABLE_OPENMP ?= 1	# OpenMP on? 1 yes, 0 no
-ENABLE_MPI    ?= 0	# MPI on? 1 yes, 0 no
+# OpenMP and MPI: 1 enables, 0 disables.
+ENABLE_OPENMP ?= 1
+ENABLE_MPI    ?= 0
 
 OPT += -DCIC		# Include CIC
 OPT += -DCIC_STRIP_HEIGHT=64

@@ -32,7 +32,7 @@ Imbas (n.) /'imbəs/ — Old Irish for "inspiration" - is a rendering engine for
 | OpenMP | Shared-memory parallelism (optional) |
 | MPI | Distributed-memory parallelism (optional) |
 
-On macOS with Homebrew: `brew install gcc hdf5 libpng libyaml`
+On macOS with Homebrew: `brew install gcc hdf5 libpng libyaml libomp`
 
 ---
 
@@ -69,10 +69,10 @@ Set these in the `OPT` lines in the makefile or pass on the command line:
 
 ### Recommended compiler flags
 
-Add these to `OPTS` in the makefile for best performance:
+The Makefile already enables `-O3 -ffast-math` by default:
 
 ```makefile
-OPTS += -O3 -ffast-math
+CFLAGS += -O3 -ffast-math
 ```
 
 `-O3 -ffast-math` gives 20–40% speedup on the deposit inner loops by enabling vectorisation and floating-point reassociation. Safe for rendering — small floating-point differences are visually imperceptible.
@@ -232,7 +232,7 @@ Output frames are named `<prefix>.NNNN.png`.
 Compile with the desired resolution and tiled strip support:
 
 ```bash
-make clean && make OPTS="-O3 -ffast-math -DCIC -DNONPERIODIC -DENABLE_OPENMP \
+make clean && make ENABLE_OPENMP=1 OPT="-DCIC -DNONPERIODIC \
     -DIMAGE_DIMENSIONX=4096 -DIMAGE_DIMENSIONY=4096 -DCIC_STRIP_HEIGHT=64"
 ```
 

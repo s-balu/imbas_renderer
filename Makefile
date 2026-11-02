@@ -3,6 +3,8 @@
 # Clean, modular, feature-driven
 # ==============================
 
+.DEFAULT_GOAL := all
+
 # -------- User options --------
 # Optional external configuration (overrides defaults)
 # Usage: make CONFIG=Config.mk or provide a custom file
@@ -16,42 +18,23 @@ ENABLE_OPENMP ?= 1
 ENABLE_MPI    ?= 0
 
 # -------- Compiler --------
-CC ?= gcc-15
+CC ?= cc
 
 # -------- Target binary --------
 BIN := imbas_renderer
 
 # -------- Base flags --------
 CFLAGS  := -Wall -Wextra -O3 -ffast-math -std=gnu17
-LDFLAGS :=
-LDLIBS  := -lm
+LDFLAGS ?=
+LDLIBS  += -lm
 
 # -------- Feature flags (OPT passed into code) --------
 
-# -------- OpenMP --------
-ifeq ($(ENABLE_OPENMP),1)
-    OPT += -DENABLE_OPENMP
-
-    ifeq ($(findstring clang,$(CC)),clang)
-        CFLAGS  += -Xpreprocessor -fopenmp
-        LDLIBS  += -lomp
-    else
-        CFLAGS  += -fopenmp
-        LDFLAGS += -fopenmp
-    endif
-endif
-
-# -------- MPI --------
-ifeq ($(ENABLE_MPI),1)
+# Select the MPI compiler before detecting its OpenMP support.
+ifeq ($(strip $(ENABLE_MPI)),1)
     CC := mpicc
-    OPT += -DENABLE_MPI
+    CFLAGS += -DENABLE_MPI
 endif
-
-# -------- Hybrid MPI + OpenMP notes --------
-# If both ENABLE_MPI=1 and ENABLE_OPENMP=1:
-# - Uses mpicc as compiler
-# - Still applies OpenMP flags (-fopenmp or clang equivalent)
-# This enables hybrid parallelism (MPI between nodes, OpenMP within node)
 
 # -------- System-specific configs --------
 ifeq ($(SYSTEM),MacBook)
@@ -116,6 +99,28 @@ ifeq ($(SYSTEM),Naranjo)
     YAML_OPTS := -lyaml
 endif
 
+# -------- OpenMP --------
+# Detect the compiler behind cc/mpicc, not just the executable name.
+ifeq ($(strip $(ENABLE_OPENMP)),1)
+    CFLAGS += -DENABLE_OPENMP
+    COMPILER_VERSION := $(shell $(CC) --version 2>/dev/null)
+    ifneq ($(findstring clang,$(COMPILER_VERSION)),)
+        ifeq ($(shell uname -s),Darwin)
+            # Apple Clang needs Homebrew's libomp headers and runtime.
+            OPENMP_PREFIX ?= $(if $(filter MacPro,$(SYSTEM)),/usr/local,/opt/homebrew)/opt/libomp
+            CFLAGS += -Xpreprocessor -fopenmp -I$(OPENMP_PREFIX)/include
+            LDFLAGS += -L$(OPENMP_PREFIX)/lib
+            LDLIBS += -lomp
+        else
+            CFLAGS += -fopenmp
+            LDFLAGS += -fopenmp
+        endif
+    else
+        CFLAGS += -fopenmp
+        LDFLAGS += -fopenmp
+    endif
+endif
+
 # ---------------------------------------------------------------------------
 # Include paths
 # ---------------------------------------------------------------------------
@@ -151,11 +156,11 @@ DEPS := $(OBJS:.o=.d)
 all: $(BIN)
 
 $(BIN): $(OBJS)
-	$(CC) -o $@ $^ \
+	$(CC) $(LDFLAGS) -o $@ $^ \
 	    -L$(HDF5_LIBS) $(HDF5_OPTS) \
 	    -L$(PNG_LIBS)  $(PNG_OPTS)  \
 	    $(if $(YAML_LIBS),-L$(YAML_LIBS)) $(YAML_OPTS) \
-	    -lm
+	    $(LDLIBS)
 
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c
 	@mkdir -p $(dir $@)
