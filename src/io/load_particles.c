@@ -211,9 +211,9 @@ static int radix_sort_id_index(id_index_t *arr, uint64_t n)
  * Parameters:
  *   snap_root    — HDF5 file root path
  *   num_files    — number of distributed HDF5 files
- *   ref_ids      — sorted id_index_t array from the reference snapshot
+ *   n_source     — particle count in the source snapshot (buffer capacity)
+ *   ref_sorted   — sorted id_index_t array from the reference snapshot
  *   n_ref        — number of particles in reference
- *   BoxSize      — for periodic position wrapping of input positions
  *   x_out etc.   — pre-allocated output arrays, length n_ref
  *   n_matched    — set to the number of IDs found in both snapshots
  *
@@ -225,6 +225,7 @@ static int radix_sort_id_index(id_index_t *arr, uint64_t n)
  */
 static int reorder_by_id(const char    *snap_root,
                          int            num_files,
+                         uint64_t       n_source,
                          const id_index_t *ref_sorted,  /* sorted by ID */
                          uint64_t      n_ref,
                          float         *x_out,
@@ -236,12 +237,16 @@ static int reorder_by_id(const char    *snap_root,
     /* ---- Read this snapshot's positions and IDs ---- */
     uint64_t nRead = 0;
 
-    /* Allocate temporary position + ID arrays for this snapshot */
-    float    *xR = (float    *)malloc(sizeof(float)    * n_ref);
-    float    *yR = (float    *)malloc(sizeof(float)    * n_ref);
-    float    *zR = (float    *)malloc(sizeof(float)    * n_ref);
-    int      *ptR= (int      *)malloc(sizeof(int)      * n_ref);
-    uint64_t *idR= (uint64_t *)malloc(sizeof(uint64_t) * n_ref);
+    /* The source snapshot can contain more particles than the reference. */
+    if (n_source > SIZE_MAX / sizeof(id_index_t)) {
+        fprintf(stderr, "reorder_by_id: source particle array size overflow\n");
+        return -1;
+    }
+    float    *xR = (float    *)malloc(sizeof(float)    * (size_t)n_source);
+    float    *yR = (float    *)malloc(sizeof(float)    * (size_t)n_source);
+    float    *zR = (float    *)malloc(sizeof(float)    * (size_t)n_source);
+    int      *ptR= (int      *)malloc(sizeof(int)      * (size_t)n_source);
+    uint64_t *idR= (uint64_t *)malloc(sizeof(uint64_t) * (size_t)n_source);
 
     if (!xR || !yR || !zR || !ptR || !idR) {
         fprintf(stderr, "reorder_by_id: malloc failed\n");
@@ -249,15 +254,12 @@ static int reorder_by_id(const char    *snap_root,
         return -1;
     }
 
-    /*
-     * read_particles_from_hdf5_ids_only() reads Coordinates + ParticleIDs
-     * only — no velocities — which is all reorder_by_id needs.
-     */
+    /* Read Coordinates + ParticleIDs from every source snapshot file. */
     read_particles_from_hdf5(snap_root,
                              xR, yR, zR,
                              idR,
                              ptR,
-                             -1,      /* ptype_mask */
+                             num_files,
                              &nRead);
 
     /* ---- Sort this snapshot by ID ---- */
@@ -545,7 +547,7 @@ int load_particles_hermite(const cli_args_t      *cfg,
     }
     
     uint64_t nMatchB = 0;
-    if (reorder_by_id(cfg->snap_b, headerB.NumFiles,
+    if (reorder_by_id(cfg->snap_b, headerB.NumFiles, NumPartB,
                       ref_sorted, nReadA,
                       xB, yB, zB, ptB, &nMatchB) != 0) {
         free(ref_sorted); return -1;
@@ -797,7 +799,7 @@ int load_particles_hermite3(const cli_args_t      *cfg,
     read_snap_header_only(cfg->snap_prev, cfg->isHDF5, &hdrP, &npartP);
 
     uint64_t nMatchP = 0;
-    if (reorder_by_id(cfg->snap_prev, hdrP.NumFiles,
+    if (reorder_by_id(cfg->snap_prev, hdrP.NumFiles, npartP,
                       ref_sorted, nReadA,
                       xP, yP, zP, ptP, &nMatchP) != 0) {
         free(ref_sorted); FREE_ALL(); return -1;
@@ -823,7 +825,7 @@ int load_particles_hermite3(const cli_args_t      *cfg,
     read_snap_header_only(cfg->snap_b, cfg->isHDF5, &hdrB, &npartB);
 
     uint64_t nMatchB = 0;
-    if (reorder_by_id(cfg->snap_b, hdrB.NumFiles,
+    if (reorder_by_id(cfg->snap_b, hdrB.NumFiles, npartB,
                       ref_sorted, nReadA,
                       xB, yB, zB, ptB, &nMatchB) != 0) {
         free(ref_sorted); FREE_ALL(); return -1;
@@ -850,7 +852,7 @@ int load_particles_hermite3(const cli_args_t      *cfg,
         read_snap_header_only(cfg->snap_next, cfg->isHDF5, &hdrN, &npartN);
 
         uint64_t nMatchN = 0;
-        if (reorder_by_id(cfg->snap_next, hdrN.NumFiles,
+        if (reorder_by_id(cfg->snap_next, hdrN.NumFiles, npartN,
                           ref_sorted, nReadA,
                           xN, yN, zN, ptN, &nMatchN) != 0) {
             free(ref_sorted); FREE_ALL(); return -1;
