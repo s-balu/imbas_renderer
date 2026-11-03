@@ -67,6 +67,11 @@ Set these in the `OPT` lines in the makefile or pass on the command line:
 | `-DIMAGE_DIMENSIONY=N` | Output image height in pixels (default 768) |
 | `-DCIC_STRIP_HEIGHT=N` | CIC strip height in rows (default 64); set to 0 for original monolithic allocation |
 
+Periodic builds select particle images relative to the view centre. CIC deposition
+wraps image boundaries only for a full, unrotated simulation box. Cropped and
+rotated views clip contributions at their image boundaries; `NONPERIODIC`
+builds always clip.
+
 ### Recommended compiler flags
 
 The Makefile already enables `-O3 -ffast-math` by default:

@@ -332,11 +332,20 @@ int main(int argc, char *argv[])
                               ? cfg.ngrid_z
                               : (IMAGE_DIMENSIONX < 256 ? IMAGE_DIMENSIONX : 256);
 
+        /* Cropped and rotated views have clipping boundaries. Only an
+         * unrotated full simulation box has matching periodic image edges. */
+        int periodic_grid = 0;
+#ifndef NONPERIODIC
+        double frame_angle = fmod((double)iter * cfg.rot_dangle, 360.0);
+        periodic_grid = header.BoxSize > 0.0 &&
+                        fabs((double)BoundingBox - header.BoxSize) <= 1e-6 * header.BoxSize &&
+                        fabs(frame_angle) < 1e-6;
+#endif
         tstart = clock();
         smooth_to_mesh(NumPart, smoothing_length, rx, ry, rz,
                        xc, yc, zc, BoundingBox,
                        (float)effective_ngrid_z,
-                       IMAGE_DIMENSIONX, IMAGE_DIMENSIONY, data);
+                       IMAGE_DIMENSIONX, IMAGE_DIMENSIONY, periodic_grid, data);
         tfinish = clock();
         fprintf(stdout, "smooth_to_mesh - time: %.2f s\n",
                 (double)(tfinish - tstart) / CLOCKS_PER_SEC);

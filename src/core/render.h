@@ -80,13 +80,16 @@ void find_neighbours_fast(uint64_t num_part, float *smoothing_length,
  * Without -DKERNEL_SMOOTHING (CIC mode): cloud-in-cell deposit to a 3D
  * grid of depth (int)theta, then summed along z.  smoothing_length ignored.
  *
+ * periodic_grid enables CIC wrapping at the global image boundaries. Use it
+ * only for a full, unrotated periodic simulation box; cropped views clip.
+ * NONPERIODIC builds always clip. MPI local-grid edges never define a period.
  * Output is written to data[width * height] in row-major order.
  */
 void smooth_to_mesh(uint64_t NumPart, float *smoothing_length,
                     float *x, float *y, float *z,
                     float xc, float yc, float zc, float lbox,
                     float theta,
-                    int width, int height, float *data);
+                    int width, int height, int periodic_grid, float *data);
 
 /* ------------------------------------------------------------------ */
 /* Direct 2D SPH deposit (deposit_sph_2d.c)                             */

@@ -73,7 +73,7 @@ static void project_strip(const grid_t *dens3d,
                            int lw, int height, int depth,
                            int x0, int full_width, float *data)
 {
-    memset(data, 0, (size_t)full_width * height * sizeof(float));
+    /* Preserve contributions already projected outside the local x-grid. */
     for (int iz = 0; iz < depth; iz++) {
         const grid_t *slice = dens3d + (size_t)iz * height * lw;
         for (int iy = 0; iy < height; iy++) {
@@ -301,6 +301,14 @@ static uint64_t deposit_sph_yrange(uint64_t NumPart, float *smoothing_length,
 #endif /* KERNEL_SMOOTHING */
 
 #ifndef KERNEL_SMOOTHING
+static inline int cic_grid_index(int index, int extent, int periodic_grid)
+{
+    if (index >= 0 && index < extent) return index;
+    if (!periodic_grid) return -1;
+    index %= extent;
+    return index < 0 ? index + extent : index;
+}
+
 static uint64_t deposit_cic_yrange(uint64_t NumPart,
                                 float *x, float *y, float *z,
                                 float xc, float yc, float zc, float lbox,
@@ -308,7 +316,8 @@ static uint64_t deposit_cic_yrange(uint64_t NumPart,
                                 int x0_vox, int y_lo, int y_hi,
                                 int y_base,   /* grid row 0 = image row y_base */
                                 int grid_height, /* actual height of dens3d */
-                                grid_t *dens3d)
+                                grid_t *dens3d, int periodic_grid,
+                                int output_y0, int output_y1, float *data)
 {
     float vox_x = (float)full_width / lbox;
     float vox_y = (float)height     / lbox;
@@ -323,9 +332,26 @@ static uint64_t deposit_cic_yrange(uint64_t NumPart,
     float norm = vox_x * vox_y;
 
     for (uint64_t i = 0; i < NumPart; i++) {
-        float px = (x[i] - xc) * vox_x + 0.5f * full_width - (float)x0_vox;
+        float px = (x[i] - xc) * vox_x + 0.5f * full_width;
         float py = (y[i] - yc) * vox_y + 0.5f * height;
         float pz = (z[i] - zc) * vox_z + 0.5f * depth;
+
+        if (periodic_grid) {
+            /* Reduce in global image coordinates before converting to indices. */
+            if (px < 0 || px >= full_width) {
+                px = fmodf(px, (float)full_width); if (px < 0) px += full_width;
+            }
+            if (py < 0 || py >= height) {
+                py = fmodf(py, (float)height); if (py < 0) py += height;
+            }
+            if (pz < 0 || pz >= depth) {
+                pz = fmodf(pz, (float)depth); if (pz < 0) pz += depth;
+            }
+        } else if (px <= -0.5f || px >= (float)full_width + 0.5f ||
+                   py <= -0.5f || py >= (float)height + 0.5f ||
+                   pz <= -0.5f || pz >= (float)depth + 0.5f) {
+            continue;  /* The CIC stencil does not overlap the view. */
+        }
 
         int ix0 = (int)floorf(px - 0.5f);
         int iy0 = (int)floorf(py - 0.5f);
@@ -339,24 +365,12 @@ static uint64_t deposit_cic_yrange(uint64_t NumPart,
         float wz[2] = {1.0f - tz, tz};
 
         for (int dz = 0; dz < 2; dz++) {
-            int jz = iz0 + dz;
-#ifdef NONPERIODIC
-            if (jz < 0 || jz >= depth) continue;
-#else
-            jz = (jz % depth + depth) % depth;
-#endif
-            /* Safety clamp: guard against jz still out of range after
-             * periodic wrap (e.g. iz0 < -depth) or missing -DNONPERIODIC */
-            if (jz < 0 || jz >= depth) continue;
+            int jz = cic_grid_index(iz0 + dz, depth, periodic_grid);
+            if (jz < 0) continue;
             /* Grid is grid_height rows tall; row jy maps to grid row jy - y_base */
             size_t base_z = (size_t)jz * grid_height * lw;
             for (int dy = 0; dy < 2; dy++) {
-                int jy = iy0 + dy;
-#ifndef NONPERIODIC
-                jy = (jy + height) % height;
-#else
-                if (jy < 0 || jy >= height) continue;
-#endif
+                int jy = cic_grid_index(iy0 + dy, height, periodic_grid);
                 if (jy < y_lo || jy >= y_hi) continue;
                 
                 int jy_grid = jy - y_base;   /* index into strip grid */
@@ -364,13 +378,18 @@ static uint64_t deposit_cic_yrange(uint64_t NumPart,
                 size_t base_zy = base_z + (size_t)jy_grid * lw;
                 float  wzy     = wz[dz] * wy[dy];
                 for (int dx = 0; dx < 2; dx++) {
-                    int jx = ix0 + dx;
-#ifdef NONPERIODIC
-                    jx = (jx % lw +lw) % lw;
-#else
-                    if (jx < 0 || jx >= lw) continue;
-#endif
-                    dens3d[base_zy + jx] += (grid_t)(wzy * wx[dx] * norm);
+                    int global_x = cic_grid_index(ix0 + dx, full_width, periodic_grid);
+                    if (global_x < 0) continue;
+                    int local_x = global_x - x0_vox;
+                    float contribution = wzy * wx[dx] * norm;
+                    if (local_x >= 0 && local_x < lw) {
+                        dens3d[base_zy + local_x] += (grid_t)contribution;
+                    } else if (jy >= output_y0 && jy < output_y1) {
+                        /* Projection is linear: put cross-slab contributions
+                         * directly into this rank's full-image buffer. Each
+                         * thread owns its y-rows; exclude duplicate ghost rows. */
+                        data[(size_t)jy * full_width + global_x] += contribution;
+                    }
                     n_deposited++;
                 }
             }
@@ -390,12 +409,17 @@ void smooth_to_mesh(uint64_t NumPart, float *smoothing_length,
                     float *x, float *y, float *z,
                     float xc, float yc, float zc, float lbox,
                     float theta,
-                    int width, int height, float *data)
+                    int width, int height, int periodic_grid, float *data)
 {
+    memset(data, 0, (size_t)width * height * sizeof(float));
+#ifdef NONPERIODIC
+    periodic_grid = 0;
+#endif
     int depth = (int)theta;
     if (depth <= 0) depth = width;
 
 #ifdef KERNEL_SMOOTHING
+    (void)periodic_grid;  /* The direct SPH path clips its image boundaries. */
     tabulate_kernel_u2();
 #endif
 
@@ -652,8 +676,6 @@ void smooth_to_mesh(uint64_t NumPart, float *smoothing_length,
                (size_t)lw * strip_h * depth * sizeof(grid_t) / (1024*1024));
         fflush(stdout);
 
-        memset(data, 0, (size_t)width * height * sizeof(float));
-
         for (int strip = 0; strip < n_strips; strip++) {
             int strip_y0 = strip * strip_h;
             int strip_y1 = strip_y0 + strip_h;
@@ -695,13 +717,15 @@ void smooth_to_mesh(uint64_t NumPart, float *smoothing_length,
                 total_deposited += deposit_cic_yrange(NumPart, x, y, z,
                                                       xc, yc, zc, lbox, width, lw, height, depth,
                                                       lx_start, thr_y0, thr_y1,
-                                                      alloc_y0, alloc_h, strip_grid);
+                                                      alloc_y0, alloc_h, strip_grid,
+                                                      periodic_grid, strip_y0, strip_y1, data);
             }
 #else
             total_deposited += deposit_cic_yrange(NumPart, x, y, z,
                                                   xc, yc, zc, lbox, width, lw, height, depth,
                                                   lx_start, alloc_y0, alloc_y1,
-                                                  alloc_y0, alloc_h, strip_grid);
+                                                  alloc_y0, alloc_h, strip_grid,
+                                                  periodic_grid, strip_y0, strip_y1, data);
 #endif
             
             /* Project only the TRUE rows (not ghost rows) into the output image.
@@ -801,13 +825,15 @@ void smooth_to_mesh(uint64_t NumPart, float *smoothing_length,
             total_deposited += deposit_cic_yrange(NumPart, x, y, z,
                                xc, yc, zc, lbox, width, lw, height, depth,
                                lx_start, y_lo, y_hi,
-                               0, height, dens3d);
+                               0, height, dens3d,
+                               periodic_grid, 0, height, data);
         }
 #else
         total_deposited = deposit_cic_yrange(NumPart, x, y, z,
                            xc, yc, zc, lbox, width, lw, height, depth,
                            lx_start, 0, height,
-                           0, height, dens3d);
+                           0, height, dens3d,
+                           periodic_grid, 0, height, data);
 #endif
         (void)total_deposited;
         project_strip(dens3d, lw, height, depth, lx_start, width, data);
