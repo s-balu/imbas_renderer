@@ -1,4 +1,5 @@
 #include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "header.h"
@@ -14,6 +15,8 @@
  * The selection is done in-place: kept particles are compacted to the
  * front of the x/y/z/ptype arrays.  *NumPartKeep is set to the number
  * of particles that passed.
+ * In periodic builds, retain the periodic image nearest the view centre
+ * so rotation, decomposition, and deposition use the selected position.
  */
 void select_particles(float *x, float *y, float *z, int *ptype,
                       double BoxSize, uint64_t NumPart,
@@ -21,7 +24,6 @@ void select_particles(float *x, float *y, float *z, int *ptype,
                       int ptype_mask, uint64_t *NumPartKeep)
 {
     uint64_t i;
-    int j;
     int ix, iy, iz;
     float dx[3];
 
@@ -38,15 +40,24 @@ void select_particles(float *x, float *y, float *z, int *ptype,
         if (ptype_mask != -1 && !(ptype_mask & (1 << ptype[i])))
             continue;
 
-        dx[0] = x[i] - xc;
-        dx[1] = y[i] - yc;
-        dx[2] = z[i] - zc;
+        float pos[3] = {x[i], y[i], z[i]};
 
-        /* Apply periodic wrap */
-        for (j = 0; j < 3; j++) {
-            if (dx[j] >  0.5 * BoxSize) dx[j] -= BoxSize;
-            if (dx[j] < -0.5 * BoxSize) dx[j] += BoxSize;
+#ifndef NONPERIODIC
+        /* Shift positions by whole simulation boxes, not by the view width. */
+        if (BoxSize > 0.0) {
+            const float centre[3] = {xc, yc, zc};
+            for (int j = 0; j < 3; j++) {
+                double delta = (double)pos[j] - centre[j];
+                if (delta > 0.5 * BoxSize || delta < -0.5 * BoxSize)
+                    pos[j] = (float)((double)pos[j]
+                             - BoxSize * floor(delta / BoxSize + 0.5));
+            }
         }
+#endif
+
+        dx[0] = pos[0] - xc;
+        dx[1] = pos[1] - yc;
+        dx[2] = pos[2] - zc;
 
         /* Keep only particles inside the view cube */
         ix = (int)(2.0f * dx[0] / lbox);
@@ -54,9 +65,9 @@ void select_particles(float *x, float *y, float *z, int *ptype,
         iz = (int)(2.0f * dx[2] / lbox);
 
         if (ix == 0 && iy == 0 && iz == 0) {
-            x    [*NumPartKeep] = x    [i];
-            y    [*NumPartKeep] = y    [i];
-            z    [*NumPartKeep] = z    [i];
+            x    [*NumPartKeep] = pos[0];
+            y    [*NumPartKeep] = pos[1];
+            z    [*NumPartKeep] = pos[2];
             ptype[*NumPartKeep] = ptype[i];
             (*NumPartKeep)++;
         }
