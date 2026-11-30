@@ -60,6 +60,66 @@ static void rotate_particles(const float *x, const float *y, const float *z,
     }
 }
 
+typedef struct {
+    particle_set_t particles;
+    float *rotation;
+    float *smoothing_length;
+} frame_particles_t;
+
+static void free_frame_particles(frame_particles_t *frame)
+{
+    free_particles(&frame->particles);
+    free(frame->rotation);
+    free(frame->smoothing_length);
+    *frame = (frame_particles_t){0};
+}
+
+static int prepare_frame_particles(frame_particles_t *frame, const cli_args_t *cfg,
+                                   const struct sim_info *header, uint64_t snapshot_total,
+                                   int iter)
+{
+    free_frame_particles(frame);
+    particle_set_t *particles = &frame->particles;
+    double xc = cfg->xcen, yc = cfg->ycen, zc = cfg->zcen;
+    if (load_particles(cfg, header, snapshot_total, particles) != 0) {
+        fprintf(stderr, "Cannot load particles for frame %d\n", iter);
+        return -1;
+    }
+    select_particles(particles->x, particles->y, particles->z, particles->ptype,
+                     header->BoxSize, particles->count, xc, yc, zc,
+                     cfg->lbox, cfg->ptype_mask, &particles->count);
+#ifdef ENABLE_MPI
+    split_across_tasks_as_slabs(particles->x, particles->y, particles->z,
+                                &particles->count, xc, yc, zc,
+                                (float)cfg->lbox, (float)header->BoxSize);
+#endif
+    uint64_t selected = particles->count;
+#ifdef ENABLE_MPI
+    MPI_Allreduce(MPI_IN_PLACE, &selected, 1, MPI_UINT64_T, MPI_SUM, MPI_COMM_WORLD);
+#endif
+    if (!selected) {
+        fprintf(stderr, "No particles selected for frame %d\n", iter);
+        return -1;
+    }
+    if (particles->count) {
+        if (particles->count <= SIZE_MAX / (3 * sizeof(float)))
+            frame->rotation = malloc(3 * particles->count * sizeof(float));
+        if (!frame->rotation) {
+            fprintf(stderr, "Cannot allocate rotation buffers\n");
+            return -1;
+        }
+        frame->smoothing_length = compute_smoothing_lengths(cfg, particles->x, particles->y,
+                                    particles->z, particles->count, xc, yc, zc);
+#ifdef KERNEL_SMOOTHING
+        if (!frame->smoothing_length) {
+            fprintf(stderr, "Cannot allocate smoothing lengths\n");
+            return -1;
+        }
+#endif
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* Usage                                                                */
 /* ------------------------------------------------------------------ */
@@ -179,10 +239,9 @@ int main(int argc, char *argv[])
     /* Load snapshot header */
     struct sim_info header;
     memset(&header, 0, sizeof(header));
-    uint64_t NumPart      = 0;
-    uint64_t NumPartRead  = 0;
+    uint64_t snapshot_total = 0;
 
-    if (load_snapshot_header(&cfg, &header, &NumPart) != 0) {
+    if (load_snapshot_header(&cfg, &header, &snapshot_total) != 0) {
 #ifdef ENABLE_MPI
         MPI_Finalize();
 #endif
@@ -192,78 +251,11 @@ int main(int argc, char *argv[])
     /* Derive simulation-unit centre */
     double xc = cfg.xcen, yc = cfg.ycen, zc = cfg.zcen;
 
-    /* Load particles */
-    float *x = NULL, *y = NULL, *z = NULL;
-    int   *ptype = NULL;
-
-    if (hermite_mode(&cfg) || hermite3_mode(&cfg)) {
-        /* Dispatch to the requested snapshot-based interpolation mode. */
-        int status = hermite3_mode(&cfg)
-                   ? load_particles_hermite3(&cfg, &header, &x, &y, &z, &ptype, &NumPartRead)
-                   : load_particles_hermite(&cfg, &header, &x, &y, &z, &ptype, &NumPartRead);
-        if (status != 0) {
-#ifdef ENABLE_MPI
-            MPI_Finalize();
-#endif
-            return 1;
-        }
-    } else {
-        /* Single-snapshot render without interpolation. */
-        if (load_particles(&cfg, &header,
-                           &x, &y, &z, &ptype, &NumPartRead) != 0) {
-#ifdef ENABLE_MPI
-            MPI_Finalize();
-#endif
-            return 1;
-        }
-    }
-    
-//    if (load_particles(&cfg, &header,
-//                       &x, &y, &z, &ptype, &NumPartRead) != 0) {
-//#ifdef ENABLE_MPI
-//        MPI_Finalize();
-//#endif
-//        return 1;
-//    }
-
-    /* Select volume and distribute across MPI tasks */
-    select_particles(x, y, z, ptype, header.BoxSize, NumPartRead,
-                     xc, yc, zc, cfg.lbox, cfg.ptype_mask, &NumPart);
-
-#ifdef ENABLE_MPI
-    split_across_tasks_as_slabs(x, y, z, &NumPart, xc, yc, zc,
-                                (float)cfg.lbox, (float)header.BoxSize);
-    MPI_Barrier(MPI_COMM_WORLD);
-#endif
-
-    if (NumPart == 0) {
-        if (ThisTask == 0)
-            fprintf(stdout, "Error: no particles selected (mask=0x%x)\n",
-                    (unsigned)cfg.ptype_mask);
-#ifdef ENABLE_MPI
-        MPI_Finalize();
-#endif
-        return 1;
-    }
-
-    if (ThisTask == 0) {
-        fprintf(stdout, "Plotting %" PRIu64 " particles (type mask 0x%x)...\n",
-                NumPart, (unsigned)cfg.ptype_mask);
-        fflush(stdout);
-    }
-
-    /* Smoothing lengths (SPH mode) or NULL (CIC mode) */
-    float *smoothing_length =
-        compute_smoothing_lengths(&cfg, x, y, z, NumPart, xc, yc, zc);
-#ifdef KERNEL_SMOOTHING
-    if (!smoothing_length) {
-        fprintf(stderr, "Cannot allocate smoothing lengths\n");
-#ifdef ENABLE_MPI
-        MPI_Abort(MPI_COMM_WORLD, 1);
-#endif
-        return 1;
-    }
-#endif
+    frame_particles_t frame = {0};
+    int status = 0;
+    int moving = (hermite_mode(&cfg) || hermite3_mode(&cfg)) && cfg.itmax > 1;
+    /* Cached lengths describe only one set of positions. */
+    if (moving) cfg.sph_cache[0] = '\0';
 
     /* ---- Allocate image buffers ---- */
     float *data        = (float *)calloc(IMAGE_DIMENSIONX * IMAGE_DIMENSIONY,
@@ -271,13 +263,9 @@ int main(int argc, char *argv[])
     float *global_data = (float *)calloc(IMAGE_DIMENSIONX * IMAGE_DIMENSIONY,
                                          sizeof(float));
 
-    /* Working coordinate arrays for per-frame rotation */
-    float *rx = (float *)malloc(NumPart * sizeof(float));
-    float *ry = (float *)malloc(NumPart * sizeof(float));
-    float *rz = (float *)malloc(NumPart * sizeof(float));
-    if (!data || !global_data || !rx || !ry || !rz) {
-        fprintf(stderr, "malloc failed for image/rotation buffers\n");
-        return 1;
+    if (!data || !global_data) {
+        fprintf(stderr, "Cannot allocate image buffers\n");
+        status = 1;
     }
 
     /* ---- Render loop ---- */
@@ -292,36 +280,17 @@ int main(int argc, char *argv[])
     char  image_file[256] = "";
     clock_t tstart, tfinish;
 
-    for (int iter = 0; iter < n_frames; iter++) {
+    for (int iter = 0; !status && iter < n_frames; iter++) {
         memset(data,        0, IMAGE_DIMENSIONX * IMAGE_DIMENSIONY * sizeof(float));
         memset(global_data, 0, IMAGE_DIMENSIONX * IMAGE_DIMENSIONY * sizeof(float));
         
-        /* Sample the interpolation parameter uniformly across the sequence. */
-        if ((hermite_mode(&cfg) || hermite3_mode(&cfg)) && cfg.itmax > 1) {
-            /*
-             * Recompute interpolated positions for this frame.
-             * t advances uniformly from 0 at iter=0 to 1 at iter=itmax-1.
-             */
-            cfg.interp_frac = (cfg.itmax > 1)
-            ? (float)iter / (float)(cfg.itmax - 1)
-            : 0.0f;
-            
-            int status = hermite3_mode(&cfg)
-                       ? load_particles_hermite3(&cfg, &header, &x, &y, &z, &ptype, &NumPartRead)
-                       : load_particles_hermite(&cfg, &header, &x, &y, &z, &ptype, &NumPartRead);
-            if (status != 0) {
-                fprintf(stderr, "Hermite load failed at frame %d\n", iter);
+        if (iter == 0 || moving) {
+            if (moving) cfg.interp_frac = (float)iter / (float)(cfg.itmax - 1);
+            if (prepare_frame_particles(&frame, &cfg, &header, snapshot_total, iter) != 0) {
+                status = 1;
                 break;
             }
-            
-            /* Re-select view volume after reloading */
-            uint64_t NP = NumPartRead;
-            select_particles(x, y, z, ptype, header.BoxSize, NP,
-                             xc, yc, zc, cfg.lbox, cfg.ptype_mask, &NumPart);
         }
-
-        rotate_particles(x, y, z, rx, ry, rz, NumPart,
-                         xc, yc, zc, cfg.rot_axis, cfg.rot_dangle, iter);
 
         /* ngrid_z: cap at 256 to avoid enormous allocations at high res */
         int effective_ngrid_z = cfg.ngrid_z > 0
@@ -337,15 +306,22 @@ int main(int argc, char *argv[])
                         fabs((double)BoundingBox - header.BoxSize) <= 1e-6 * header.BoxSize &&
                         fabs(frame_angle) < 1e-6;
 #endif
-        tstart = clock();
-        smooth_to_mesh(NumPart, smoothing_length, rx, ry, rz,
-                       xc, yc, zc, BoundingBox,
-                       (float)effective_ngrid_z,
-                       IMAGE_DIMENSIONX, IMAGE_DIMENSIONY, periodic_grid, data);
-        tfinish = clock();
-        fprintf(stdout, "smooth_to_mesh - time: %.2f s\n",
-                (double)(tfinish - tstart) / CLOCKS_PER_SEC);
-        fflush(stdout);
+        const particle_set_t *particles = &frame.particles;
+        if (particles->count) {
+            float *rx = frame.rotation;
+            float *ry = rx + particles->count;
+            float *rz = ry + particles->count;
+            rotate_particles(particles->x, particles->y, particles->z, rx, ry, rz,
+                             particles->count, xc, yc, zc, cfg.rot_axis, cfg.rot_dangle, iter);
+            tstart = clock();
+            smooth_to_mesh(particles->count, frame.smoothing_length, rx, ry, rz,
+                           xc, yc, zc, BoundingBox, (float)effective_ngrid_z,
+                           IMAGE_DIMENSIONX, IMAGE_DIMENSIONY, periodic_grid, data);
+            tfinish = clock();
+            fprintf(stdout, "smooth_to_mesh - time: %.2f s\n",
+                    (double)(tfinish - tstart) / CLOCKS_PER_SEC);
+            fflush(stdout);
+        }
 
 #ifdef ENABLE_MPI
         MPI_Reduce(data, global_data,
@@ -393,18 +369,16 @@ int main(int argc, char *argv[])
         if (cfg.zoom > 0) BoundingBox *= cfg.zoom_factor;
     }
 
-    /* Free up memory */
-    free(rx); free(ry); free(rz);
+    free_frame_particles(&frame);
     free(data); free(global_data);
-    free(x); free(y); free(z); free(ptype);
-    if (smoothing_length) free(smoothing_length);
     sim_info_free(&header);
 
-    fprintf(stdout, "Finished.\n");
+    if (!status) fprintf(stdout, "Finished.\n");
     fflush(stdout);
 
 #ifdef ENABLE_MPI
+    if (status) MPI_Abort(MPI_COMM_WORLD, status);
     MPI_Finalize();
 #endif
-    return 0;
+    return status;
 }
