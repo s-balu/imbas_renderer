@@ -203,7 +203,7 @@ static int read_snapshot(const char *root, int files, uint64_t capacity,
         if (!ids) return -1;
     }
     read_particles_from_hdf5(root, particles->x, particles->y, particles->z,
-                             ids, particles->ptype, files, &particles->count);
+                             ids, particles->ptype, files, capacity, &particles->count);
     if (!index || !particles->count) {
         free(ids);
         return 0;

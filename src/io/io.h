@@ -35,6 +35,6 @@ void read_particles_from_hdf5(const char *filename,
                               float *x, float *y, float *z,
                               uint64_t *partid,
                               int *ptype, int NumFiles,
-                              uint64_t *NumPartRead);
+                              uint64_t capacity, uint64_t *NumPartRead);
 
 #endif /* RENDER_IMAGE_IO_H */
