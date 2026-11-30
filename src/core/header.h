@@ -10,7 +10,7 @@
  *   globals.h  — extern globals (ThisTask, NTask, slab_x_lo, etc.)
  *   tree.h     — octree build and walk prototypes
  *   kernels.h  — SPH kernel function prototypes
- *   io.h       — snapshot reader prototypes (HDF5 + Gadget binary)
+ *   io.h       — snapshot reader prototypes (HDF5)
  *   render.h   — rendering pipeline prototypes (deposit, output, etc.)
  *   colormap.h — render_config_t, palette and opacity enums
  *

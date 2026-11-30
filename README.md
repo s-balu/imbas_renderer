@@ -1,6 +1,6 @@
 ![Imbas Banner](https://github.com/doctorcbpower/render_image/blob/master/imbas_banner.jpg)
 
-Imbas (n.) /'imbəs/ — Old Irish for "inspiration" - is a rendering engine for transforming raw astrophysical simulation data into high-fidelity visual maps. It reads particle snapshots in Gadget binary or HDF5 format (e.g. GADGET4, SWIFT, Arepo) and produces PNG images with full control over colourmap, opacity, density scaling, and SPH kernel smoothing. It supports single-frame renders, zoom sequences, and rotation animations, as well as interpolations between frames. It is parallelised with OpenMP and optionally MPI.
+Imbas (n.) /'imbəs/ — Old Irish for "inspiration" - is a rendering engine for transforming raw astrophysical simulation data into high-fidelity visual maps. It reads particle snapshots in HDF5 format (e.g. GADGET4, SWIFT, Arepo) and produces PNG images with full control over colourmap, opacity, density scaling, and SPH kernel smoothing. It supports single-frame renders, zoom sequences, and rotation animations, as well as interpolations between frames. It is parallelised with OpenMP and optionally MPI.
 
 ---
 
@@ -109,7 +109,6 @@ Every YAML key is the CLI flag name without the leading `-`. A fully annotated t
 ```yaml
 input:       snapshot_122
 output:      frames/frame
-isHDF5:      true
 xc:          56.18
 yc:          43.35
 zc:          49.13
@@ -137,7 +136,6 @@ sph_cache:   snap122.hcache
 
 | Flag | Description |
 |------|-------------|
-| `-isHDF5` | HDF5 input format (default: Gadget binary) |
 | `-dark_matter` | Render type 1 particles (default) |
 | `-gas` | Render type 0 particles |
 | `-stars` | Render type 4 particles |
@@ -216,7 +214,7 @@ Output frames are named `<prefix>.NNNN.png`.
 ```bash
 ./render_image \
     -input snapshot_122 -output cluster \
-    -isHDF5 -xc 56.18 -yc 43.35 -zc 49.13 -lbox 0.2 \
+    -xc 56.18 -yc 43.35 -zc 49.13 -lbox 0.2 \
     -dark_matter -scene cluster \
     -fast_smooth -sph_cache snap122.hcache -itmax 1
 ```
@@ -226,7 +224,7 @@ Output frames are named `<prefix>.NNNN.png`.
 ```bash
 ./render_image \
     -input snapshot_122 -output volume \
-    -isHDF5 -xc 56.18 -yc 43.35 -zc 49.13 -lbox 1.0 \
+    -xc 56.18 -yc 43.35 -zc 49.13 -lbox 1.0 \
     -dark_matter -colormap plasma \
     -auto_pct_lo 0.1 -auto_pct_hi 0.9999 -bg_color 0,0,0,1 \
     -fast_smooth -sph_cache snap122.hcache -itmax 1
@@ -246,7 +244,7 @@ Then render:
 ```bash
 ./render_image \
     -input snapshot_122 -output frames_4k \
-    -isHDF5 -xc 56.18 -yc 43.35 -zc 49.13 -lbox 1.0 \
+    -xc 56.18 -yc 43.35 -zc 49.13 -lbox 1.0 \
     -dark_matter -colormap magma -ngrid_z 128 \
     -auto_pct_lo 0.1 -auto_pct_hi 0.9999 -bg_color 0,0,0,1 \
     -itmax 1
@@ -259,7 +257,7 @@ Peak RAM with `CIC_STRIP_HEIGHT=64`: 134 MB at 4K×4K×128, 268 MB at 8K×8K×12
 ```bash
 ./render_image \
     -input snapshot_122 -output frames \
-    -isHDF5 -xc 56.18 -yc 43.35 -zc 49.13 -lbox 0.2 \
+    -xc 56.18 -yc 43.35 -zc 49.13 -lbox 0.2 \
     -dark_matter -scene cluster \
     -fast_smooth -sph_cache snap122.hcache \
     -itmax 36 -rot_dangle 10 -rot_axis 0,1,0 -lock_levels
@@ -272,7 +270,7 @@ ffmpeg -framerate 24 -i frames.%04d.png -c:v libx264 -pix_fmt yuv420p rotation.m
 ```bash
 ./render_image \
     -input snapshot_122 -output zoom \
-    -isHDF5 -xc 56.18 -yc 43.35 -zc 49.13 -lbox 2.0 \
+    -xc 56.18 -yc 43.35 -zc 49.13 -lbox 2.0 \
     -dark_matter -scene cluster \
     -fast_smooth -sph_cache snap122.hcache \
     -zoom 20 -zoom_factor 0.85 -lock_levels
@@ -290,7 +288,7 @@ ffmpeg -framerate 24 -i frames.%04d.png -c:v libx264 -pix_fmt yuv420p rotation.m
 | `load_particles.c` | Snapshot header reading, particle I/O, and snapshot interpolation |
 | `compute_smoothing.c` | Adaptive smoothing length computation; wraps the `KERNEL_SMOOTHING` ifdef |
 | `postprocess.c` | Per-frame density map post-processing: noise floor zeroing and CIC hole inpainting |
-| `io.c` | Low-level HDF5 and Gadget binary snapshot reader |
+| `io.c` | Low-level HDF5 snapshot reader |
 | `find_neighbours.c` | Smoothing length computation — O(N) density-grid estimator and exact KNN; disk caching |
 | `flat_kd_tree.h` | Header-only flat-array kd-tree for exact KNN search |
 | `deposit_sph_2d.c` | Direct 2D SPH kernel projection (separate translation unit for compiler inlining) |
@@ -316,7 +314,7 @@ The headers are split into focused modules to minimise recompilation when indivi
 | `compute_smoothing.h` | `compute_smoothing_lengths()` |
 | `postprocess.h` | `postprocess_frame()`, `NOISE_FLOOR_FRACTION`, `MAX_FILL_PASSES` |
 | `types.h` | All POD structs and constants (`sim_info`, tree nodes, `ngb_buf_t`, `deposit_particle_t`, `pixel_t`, etc.) |
-| `globals.h` | `extern` globals only (`ThisTask`, `NTask`, `slab_x_lo/hi`, `SnapFormat`) |
+| `globals.h` | `extern` globals only (`ThisTask`, `NTask`, `slab_x_lo/hi`) |
 | `tree.h` | Octree build and walk function prototypes |
 | `kernels.h` | SPH kernel function prototypes |
 | `io.h` | Snapshot reader prototypes; `sim_info_alloc/free`; `ngb_buf_alloc/free` |
@@ -394,7 +392,7 @@ vmins, vmaxs = [], []
 for snap in snapshots:
     result = subprocess.run([
         "./render_image", "-input", snap, "-output", "/tmp/probe",
-        "-isHDF5", "-xc", "56.18", "-yc", "43.35", "-zc", "49.13",
+        "-xc", "56.18", "-yc", "43.35", "-zc", "49.13",
         "-lbox", "0.5", "-dark_matter", "-itmax", "1"
     ], capture_output=True, text=True)
     for line in result.stdout.splitlines():
@@ -412,7 +410,7 @@ for i, snap in enumerate(snapshots):
     subprocess.run([
         "./render_image", "-input", snap,
         "-output", f"frame_{i:04d}",
-        "-isHDF5", "-xc", "56.18", "-yc", "43.35", "-zc", "49.13",
+        "-xc", "56.18", "-yc", "43.35", "-zc", "49.13",
         "-lbox", "0.5", "-dark_matter", "-colormap", "magma",
         "-no_auto_levels", "-vmin", str(global_vmin), "-vmax", str(global_vmax),
         "-itmax", "1"
@@ -428,7 +426,7 @@ motion. `interp_frac` selects a position between those snapshots: 0 gives A,
 
 ```bash
 ./imbas_renderer -snap_a snapshot_122 -snap_b snapshot_123 \
-    -output frame_half -isHDF5 \
+    -output frame_half \
     -xc 56.18 -yc 43.35 -zc 49.13 -lbox 0.5 \
     -dark_matter -colormap magma \
     -no_auto_levels -vmin 0.1 -vmax 3.5 \
@@ -445,7 +443,7 @@ Generate a sequence including both endpoints with `-itmax N`:
 
 ```bash
 ./imbas_renderer -snap_a snapshot_122 -snap_b snapshot_123 \
-    -output frames/interp -isHDF5 \
+    -output frames/interp \
     -xc 56.18 -yc 43.35 -zc 49.13 -lbox 0.5 \
     -dark_matter -colormap magma -itmax 11 -lock_levels
 ```

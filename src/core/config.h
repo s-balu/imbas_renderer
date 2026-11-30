@@ -18,7 +18,6 @@
  *
  *   input:       snapshots/snap_100
  *   output:      frames/frame
- *   isHDF5:      true
  *   xc:          25.0
  *   yc:          25.0
  *   zc:          25.0

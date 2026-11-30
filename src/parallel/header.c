@@ -7,7 +7,6 @@
 int ThisTask, NTask;
 float *slab_x_lo = NULL;
 float *slab_x_hi = NULL;
-int SnapFormat;
 
 /* ------------------------------------------------------------------ */
 /* sim_info lifecycle helpers                                           */

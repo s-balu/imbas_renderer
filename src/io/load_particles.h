@@ -41,9 +41,7 @@
 
 int load_snapshot_header(cli_args_t      *cfg,
                          struct sim_info *header,
-                         uint64_t       *NumPart,
-                         char            *filename_out,
-                         int             *isDistributed_out);
+                         uint64_t       *NumPart);
 
 /* ------------------------------------------------------------------ */
 /* Single-snapshot read (no interpolation)    */
@@ -51,7 +49,6 @@ int load_snapshot_header(cli_args_t      *cfg,
 
 int load_particles(const cli_args_t      *cfg,
                    const struct sim_info  *header,
-                   const char             *filename,
                    float                **x,
                    float                **y,
                    float                **z,

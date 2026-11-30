@@ -305,13 +305,10 @@ static int reorder_by_id(const char    *snap_root,
 
 int load_snapshot_header(cli_args_t      *cfg,
                          struct sim_info *header,
-                         uint64_t       *NumPart,
-                         char            *filename_out,
-                         int             *isDistributed_out)
+                         uint64_t       *NumPart)
 {
     const char *root = (hermite_mode(cfg) || hermite3_mode(cfg))
                      ? cfg->snap_a : cfg->file_root;
-    check_input_filenames(filename_out, root, cfg->isHDF5, isDistributed_out);
 
     if (ThisTask == 0) {
         if (cfg->xcen > 0 || cfg->lbox > 0) {
@@ -336,10 +333,7 @@ int load_snapshot_header(cli_args_t      *cfg,
         fflush(stdout);
     }
 
-    if (cfg->isHDF5)
-        read_hdf5_header(filename_out, header, NumPart);
-    else
-        read_gadget_binary_header(filename_out, header, NumPart);
+    read_hdf5_header(root, header, NumPart);
 
     if (ThisTask == 0) {
         fprintf(stdout, "Number of particle types in file: %d\n",
@@ -378,7 +372,6 @@ int load_snapshot_header(cli_args_t      *cfg,
 
 int load_particles(const cli_args_t      *cfg,
                    const struct sim_info  *header,
-                   const char             *filename,
                    float                **x,
                    float                **y,
                    float                **z,
@@ -398,14 +391,8 @@ int load_particles(const cli_args_t      *cfg,
 
     if (ThisTask == 0) { fprintf(stdout, "Reading particles...\n"); fflush(stdout); }
 
-    if (cfg->isHDF5)
-        read_particles_from_hdf5(cfg->file_root, *x, *y, *z,
-                                  NULL,           /* partid not needed here */
-                                  *ptype,
-                                  header->NumFiles, NumPartRead_out);
-    else
-        read_particles_from_gadget_binary(cfg->file_root, *x, *y, *z, *ptype,
-                                           header->NumFiles, NumPartRead_out);
+    read_particles_from_hdf5(cfg->file_root, *x, *y, *z, NULL, *ptype,
+                             header->NumFiles, NumPartRead_out);
 
     fprintf(stdout, "NumPart: %" PRIu64 "\tNumPartRead: %" PRIu64 "\n",
             NumPart, *NumPartRead_out);
@@ -484,10 +471,7 @@ int load_particles_hermite(const cli_args_t      *cfg,
     struct sim_info headerB;
     memset(&headerB, 0, sizeof(headerB));
     uint64_t NumPartB = 0;
-    char filenameB[256] = "";
-    int isDistB = 0;
-    check_input_filenames(filenameB, cfg->snap_b, cfg->isHDF5, &isDistB);
-    read_hdf5_header(filenameB, &headerB, &NumPartB);
+    read_hdf5_header(cfg->snap_b, &headerB, &NumPartB);
 
     if (NumPartB != NumPart)
         fprintf(stderr,
@@ -576,26 +560,6 @@ int load_particles_hermite(const cli_args_t      *cfg,
 /* load_particles_hermite3 — 3 or 4-snapshot Catmull-Rom, ID-matched  */
 /* ================================================================== */
 
-/*
- * read_snap_header_only() — read header for an arbitrary snapshot path.
- * Used to get NumFiles for snap_prev / snap_next.
- */
-static int read_snap_header_only(const char      *root,
-                                 int              isHDF5,
-                                 struct sim_info *hdr,
-                                 uint64_t       *npart)
-{
-    char fname[512] = "";
-    int  isDist = 0;
-    check_input_filenames(fname, root, isHDF5, &isDist);
-    memset(hdr, 0, sizeof(*hdr));
-    *npart = 0;
-    if (isHDF5)
-        read_hdf5_header(fname, hdr, npart);
-    else
-        read_gadget_binary_header(fname, hdr, npart);
-    return 0;
-}
 
 int load_particles_hermite3(const cli_args_t      *cfg,
                             const struct sim_info  *header,
@@ -744,9 +708,9 @@ int load_particles_hermite3(const cli_args_t      *cfg,
         fflush(stdout);
     }
 
-    struct sim_info hdrP;
+    struct sim_info hdrP = {0};
     uint64_t npartP = 0;
-    read_snap_header_only(cfg->snap_prev, cfg->isHDF5, &hdrP, &npartP);
+    read_hdf5_header(cfg->snap_prev, &hdrP, &npartP);
 
     uint64_t nMatchP = 0;
     if (reorder_by_id(cfg->snap_prev, hdrP.NumFiles, npartP,
@@ -770,9 +734,9 @@ int load_particles_hermite3(const cli_args_t      *cfg,
         fflush(stdout);
     }
 
-    struct sim_info hdrB;
+    struct sim_info hdrB = {0};
     uint64_t npartB = 0;
-    read_snap_header_only(cfg->snap_b, cfg->isHDF5, &hdrB, &npartB);
+    read_hdf5_header(cfg->snap_b, &hdrB, &npartB);
 
     uint64_t nMatchB = 0;
     if (reorder_by_id(cfg->snap_b, hdrB.NumFiles, npartB,
@@ -797,9 +761,9 @@ int load_particles_hermite3(const cli_args_t      *cfg,
             fflush(stdout);
         }
 
-        struct sim_info hdrN;
+        struct sim_info hdrN = {0};
         uint64_t npartN = 0;
-        read_snap_header_only(cfg->snap_next, cfg->isHDF5, &hdrN, &npartN);
+        read_hdf5_header(cfg->snap_next, &hdrN, &npartN);
 
         uint64_t nMatchN = 0;
         if (reorder_by_id(cfg->snap_next, hdrN.NumFiles, npartN,

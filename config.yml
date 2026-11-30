@@ -9,7 +9,6 @@
 snap_a:      /Users/00075868/Currentwork/HiSURFS/HiSURFS-6pt25_0091/HiSURFS-6pt25_0091 
 snap_b:      /Users/00075868/Currentwork/HiSURFS/HiSURFS-6pt25_0093/HiSURFS-6pt25_0093
 output:      /Users/00075868/Currentwork/HiSURFS/frames/interp
-isHDF5:      true
 gas: true
 itmax:       8          # t = 0, 1/23, 2/23, ..., 1
 lock_levels: true

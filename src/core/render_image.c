@@ -71,7 +71,6 @@ static void print_usage(const char *prog)
         "  -config <file>          Load parameters from YAML file (CLI overrides)\n"
         "  -input  <file>          Snapshot root (no extension)\n"
         "  -output <file>          Output image root; frames written as root.NNNN.png\n"
-        "  [-isHDF5]               HDF5 format (default: Gadget binary)\n"
         "  [-units 0|1]            0=simulation units, 1=box-normalised coords\n"
         "  [-xc <val>]             X centre of view volume\n"
         "  [-yc <val>]             Y centre of view volume\n"
@@ -182,11 +181,8 @@ int main(int argc, char *argv[])
     memset(&header, 0, sizeof(header));
     uint64_t NumPart      = 0;
     uint64_t NumPartRead  = 0;
-    char      filename[256] = "";
-    int       isDistributed = 0;
 
-    if (load_snapshot_header(&cfg, &header, &NumPart,
-                             filename, &isDistributed) != 0) {
+    if (load_snapshot_header(&cfg, &header, &NumPart) != 0) {
 #ifdef ENABLE_MPI
         MPI_Finalize();
 #endif
@@ -213,7 +209,7 @@ int main(int argc, char *argv[])
         }
     } else {
         /* Single-snapshot render without interpolation. */
-        if (load_particles(&cfg, &header, filename,
+        if (load_particles(&cfg, &header,
                            &x, &y, &z, &ptype, &NumPartRead) != 0) {
 #ifdef ENABLE_MPI
             MPI_Finalize();
@@ -222,7 +218,7 @@ int main(int argc, char *argv[])
         }
     }
     
-//    if (load_particles(&cfg, &header, filename,
+//    if (load_particles(&cfg, &header,
 //                       &x, &y, &z, &ptype, &NumPartRead) != 0) {
 //#ifdef ENABLE_MPI
 //        MPI_Finalize();

@@ -27,10 +27,6 @@
 #define NDIM       3
 #define NCHILDREN  (1 << NDIM)   /* children per octree node: 2^NDIM = 8 */
 
-/* Upper bound on particle types in the Gadget binary header block.
- * The actual number of types present is stored in sim_info.num_types. */
-#define GADGET_MAX_TYPES  6
-
 /* Maximum neighbours in a flat buffer.  Increase for very dense fields. */
 #define MAX_NGP  200000
 
@@ -102,7 +98,6 @@ struct sim_info {
     int    NumFiles;
     double BoxSize;
     double Omega0, OmegaLambda, HubbleParam;
-    int    SnapFormat;
 };
 
 /* ------------------------------------------------------------------ */

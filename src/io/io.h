@@ -1,19 +1,7 @@
 #ifndef RENDER_IMAGE_IO_H
 #define RENDER_IMAGE_IO_H
 
-/*
- * io.h — Snapshot I/O function prototypes.
- *
- * Supports Gadget-2 binary and HDF5 (Gadget-4/SWIFT-compatible) formats.
- * Include this header in files that read snapshots or manage sim_info:
- *   io.c, render_image.c, header.c
- *
- * To add a new format (e.g. SWIFT-native, GIZMO):
- *   1. Add reader functions here following the read_particles_from_*
- *      naming convention.
- *   2. Implement them in a new io_<format>.c file.
- *   3. Dispatch from render_image.c based on the -format flag.
- */
+/* HDF5 snapshot I/O. */
 
 #include "types.h"   /* struct sim_info, ngb_buf_t */
 
@@ -37,18 +25,10 @@ ngb_buf_t *ngb_buf_alloc(int num_ngb);
 void       ngb_buf_free(ngb_buf_t *buf);
 
 /* ------------------------------------------------------------------ */
-/* File detection                                                       */
-/* ------------------------------------------------------------------ */
-
-/* Probe filename, set SnapFormat, detect multi-file distributions. */
-void check_input_filenames(char *filename, char *buffer,
-                            int isHDF5, int *isDistributed);
-
-/* ------------------------------------------------------------------ */
 /* HDF5 reader                                                          */
 /* ------------------------------------------------------------------ */
 
-void read_hdf5_header(const char *filename, struct sim_info *header,
+void read_hdf5_header(const char *root, struct sim_info *header,
                       uint64_t *NumPart);
 
 void read_particles_from_hdf5(const char *filename,
@@ -56,17 +36,5 @@ void read_particles_from_hdf5(const char *filename,
                               uint64_t *partid,
                               int *ptype, int NumFiles,
                               uint64_t *NumPartRead);
-
-/* ------------------------------------------------------------------ */
-/* Gadget binary reader                                                 */
-/* ------------------------------------------------------------------ */
-
-void read_gadget_binary_header(const char *filename, struct sim_info *header,
-                                uint64_t *NumPart);
-
-void read_particles_from_gadget_binary(const char *filename,
-                                        float *x, float *y, float *z,
-                                        int *ptype, int NumFiles,
-                                        uint64_t *NumPartRead);
 
 #endif /* RENDER_IMAGE_IO_H */

@@ -76,7 +76,6 @@ static int apply_kv(cli_args_t *args, const char *key, const char *val)
         snprintf(args->snap_next, sizeof(args->snap_next), "%s", val);
 
     /* ---- View / simulation ---- */
-    else if (strcmp(key, "isHDF5")  == 0) args->isHDF5   = yaml_bool(val);
     else if (strcmp(key, "units")   == 0) args->boxunits = atoi(val);
     else if (strcmp(key, "xc")      == 0) args->xcen     = atof(val);
     else if (strcmp(key, "yc")      == 0) args->ycen     = atof(val);

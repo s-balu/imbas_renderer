@@ -123,7 +123,7 @@ first frame of the next, so it is written only once.
 ## Config file strategy
 
 Put **all** rendering settings in `base.yml` (colormap, opacity, view centre,
-`isHDF5`, `dark_matter`, `lock_levels`, etc.).  The script overrides only
+`dark_matter`, `lock_levels`, etc.).  The script overrides only
 `snap_a`, `snap_b`, `snap_prev`, `snap_next`, `output`, and `itmax` per
 interval on the command line.
 

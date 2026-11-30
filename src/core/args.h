@@ -34,7 +34,6 @@ typedef struct {
     /* ----- I/O ----- */
     char file_root[256];        /* -input  <root>  (single snapshot or snap_a) */
     char image_file_root[256];  /* -output <root> */
-    int  isHDF5;                /* -isHDF5 */
 
     /* ----- Hermite interpolation snapshots ----- */
     /*

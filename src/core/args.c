@@ -100,8 +100,6 @@ int parse_args(int argc, char *argv[], cli_args_t *args)
         else if (strcmp(argv[i], "-output") == 0)
             snprintf(args->image_file_root, sizeof(args->image_file_root),
                      "%s", argv[++i]);
-        else if (strcmp(argv[i], "-isHDF5") == 0)
-            args->isHDF5 = 1;
 
         /* ---- Hermite snapshot paths ---- */
         else if (strcmp(argv[i], "-snap_prev") == 0)
@@ -251,8 +249,6 @@ const char *interpolation_error(const cli_args_t *args)
         return "interpolation requires at least two snapshots: set both -snap_a and -snap_b";
     if (strcmp(args->snap_a, args->snap_b) == 0)
         return "interpolation requires two different snapshots for -snap_a and -snap_b";
-    if (!args->isHDF5)
-        return "snapshot interpolation requires HDF5 input (-isHDF5)";
     /* Check IEEE float bits: -ffast-math can optimize isfinite() away. */
     uint32_t frac_bits;
     memcpy(&frac_bits, &args->interp_frac, sizeof(frac_bits));

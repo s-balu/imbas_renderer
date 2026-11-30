@@ -26,8 +26,6 @@ extern int NTask;
 extern float *slab_x_lo;
 extern float *slab_x_hi;
 
-/* Snapshot format tag set by the I/O layer. */
-extern int SnapFormat;
 
 /* Number of particles on this MPI task (set during I/O). */
 extern int NThisTask;
