@@ -165,6 +165,7 @@ static void print_usage(const char *prog)
         "Density scaling (auto-levels on by default):\n"
         "  [-no_auto_levels]       Use fixed vmin/vmax\n"
         "  [-lock_levels]          Auto-level on frame 0, lock for all frames\n"
+        "  [-no_inpaint]           Leave empty pixels at background density\n"
         "  [-auto_pct_lo <val>]    Low  clip percentile 0-1 (default 0.001)\n"
         "  [-auto_pct_hi <val>]    High clip percentile 0-1 (default 0.999)\n"
         "\n"
@@ -357,7 +358,8 @@ int main(int argc, char *argv[])
              */
             float noise_floor_abs = powf(10.0f, cfg.rcfg.vmin) * NOISE_FLOOR_FRACTION;
 
-            postprocess_frame(global_data, IMAGE_DIMENSIONX, IMAGE_DIMENSIONY, noise_floor_abs);
+            postprocess_frame(global_data, IMAGE_DIMENSIONX, IMAGE_DIMENSIONY,
+                              noise_floor_abs, cfg.no_inpaint);
 
             snprintf(image_file, sizeof(image_file),
                      "%s.%04d.png", cfg.image_file_root, iter);

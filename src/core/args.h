@@ -73,6 +73,7 @@ typedef struct {
     /* ----- Colour / opacity ----- */
     render_config_t rcfg;       /* -colormap, -opacity_*, -vmin/vmax, -scene, … */
     int lock_levels;            /* -lock_levels */
+    int no_inpaint;             /* preserve empty pixels after projection */
 
     /* ----- Kernel smoothing ----- */
     int   num_ngb;              /* -num_ngb N      */

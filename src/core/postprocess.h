@@ -34,6 +34,6 @@
  *
  * Must be called only on task 0, after MPI reduction.
  */
-void postprocess_frame(float *data, int nx, int ny, float noise_floor_abs);
+void postprocess_frame(float *data, int nx, int ny, float noise_floor_abs, int no_inpaint);
 
 #endif /* POSTPROCESS_H */

@@ -111,6 +111,7 @@ typedef enum {
     OPT_LINEAR_SCALE,
     OPT_NO_AUTO_LEVELS,
     OPT_LOCK_LEVELS,
+    OPT_NO_INPAINT,
     OPT_FAST_SMOOTH,
 } option_id_t;
 
@@ -152,6 +153,7 @@ static const option_t options[] = {
     {"linear_scale", OPT_LINEAR_SCALE, 1},
     {"no_auto_levels", OPT_NO_AUTO_LEVELS, 1},
     {"lock_levels", OPT_LOCK_LEVELS, 1},
+    {"no_inpaint", OPT_NO_INPAINT, 1},
     {"fast_smooth", OPT_FAST_SMOOTH, 1},
     {"colormap", OPT_RENDER, 0},
     {"opacity", OPT_RENDER, 0},
@@ -295,6 +297,9 @@ static int apply_option(cli_args_t *args, const option_t *option, const char *va
         break;
     case OPT_LOCK_LEVELS:
         args->lock_levels = enabled;
+        break;
+    case OPT_NO_INPAINT:
+        args->no_inpaint = enabled;
         break;
     case OPT_FAST_SMOOTH:
         args->fast_smooth = enabled;

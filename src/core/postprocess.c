@@ -11,7 +11,7 @@
 
 #include "postprocess.h"
 
-void postprocess_frame(float *data, int nx, int ny, float noise_floor_abs)
+void postprocess_frame(float *data, int nx, int ny, float noise_floor_abs, int no_inpaint)
 {
     int npix = nx * ny;
 
@@ -40,6 +40,7 @@ void postprocess_frame(float *data, int nx, int ny, float noise_floor_abs)
     /* frontier by one pixel per pass.  Only zero pixels are written;   */
     /* non-zero pixels are never modified, preserving dynamic range.    */
     /* -------------------------------------------------------------- */
+    if (no_inpaint) return;
     float *buf = (float *)malloc((size_t)npix * sizeof(float));
     if (!buf) {
         fprintf(stderr, "postprocess_frame: malloc failed for inpainting buffer\n");
