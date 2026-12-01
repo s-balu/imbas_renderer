@@ -11,29 +11,16 @@
 #include <time.h>
 
 #include "compute_smoothing.h"
-#include "args.h"
+#include "render.h"
 
 #ifndef IMAGE_DIMENSIONX
 #define IMAGE_DIMENSIONX 768
 #endif
 
-/* Forward declarations — defined in find_neighbours.c */
-void find_neighbours_fast(uint64_t num_part, float *smoothing_length, int num_ngb,
-                          float *posx, float *posy, float *posz,
-                          float xmin, float ymin, float zmin,
-                          float sph_eta, const char *cache_file,
-                          int render_width);
-void find_neighbours_cached(uint64_t num_part, float *smoothing_length, int num_ngb,
-                             float *posx, float *posy, float *posz,
-                             float xmin, float ymin, float zmin,
-                             float sph_eta, const char *cache_file);
-
-/* ------------------------------------------------------------------ */
-
 float *compute_smoothing_lengths(const cli_args_t *cfg,
                                  float *x, float *y, float *z,
                                  uint64_t NumPart,
-                                 double xc, double yc, double zc)
+                                 const float *snapshot_h)
 {
 #ifdef KERNEL_SMOOTHING
     /*
@@ -51,6 +38,17 @@ float *compute_smoothing_lengths(const cli_args_t *cfg,
         return NULL;
     }
 
+    uint64_t stored = 0;
+    for (uint64_t i = 0; i < NumPart; i++) {
+        smoothing_length[i] = snapshot_h[i];
+        if (snapshot_h[i] > 0) stored++;
+    }
+    printf("SPH lengths: %" PRIu64 " from snapshot, %" PRIu64 " require estimation\n",
+           stored, NumPart - stored);
+    if (stored == NumPart) return smoothing_length;
+    /* A cache for a wholly estimated selection cannot replace supplied values. */
+    const char *cache = !stored && cfg->sph_cache[0] ? cfg->sph_cache : NULL;
+
     /* Pass physical voxel size as xmin so find_neighbours can apply
      * a resolution-based h cap.  The y/z min args are unused. */
     float vox_size = (float)cfg->lbox / (float)IMAGE_DIMENSIONX;
@@ -61,13 +59,13 @@ float *compute_smoothing_lengths(const cli_args_t *cfg,
         find_neighbours_fast(NumPart, smoothing_length, cfg->num_ngb,
                              x, y, z,
                              vox_size, 0.0f, 0.0f, cfg->sph_eta,
-                             cfg->sph_cache[0] ? cfg->sph_cache : NULL,
-                             IMAGE_DIMENSIONX);
+                             cache,
+                             IMAGE_DIMENSIONX, snapshot_h);
     } else {
         find_neighbours_cached(NumPart, smoothing_length, cfg->num_ngb,
                                x, y, z,
                                vox_size, 0.0f, 0.0f, cfg->sph_eta,
-                               cfg->sph_cache[0] ? cfg->sph_cache : NULL);
+                               cache, snapshot_h);
     }
 
     clock_t tfinish = clock();
@@ -79,7 +77,7 @@ float *compute_smoothing_lengths(const cli_args_t *cfg,
 
 #else
     (void)cfg; (void)x; (void)y; (void)z;
-    (void)NumPart; (void)xc; (void)yc; (void)zc;
+    (void)NumPart; (void)snapshot_h;
     fprintf(stdout, "CIC deposit mode (no kernel smoothing)\n");
     fflush(stdout);
     return NULL;   /* smooth_to_mesh ignores NULL in CIC mode */

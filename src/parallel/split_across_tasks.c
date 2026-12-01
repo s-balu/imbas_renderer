@@ -45,7 +45,7 @@ float get_rand(int seed) { return (float)rand() / RAND_MAX; }
  * of-local-quantiles approach costs O(NTask²) communication (tiny) and
  * O(N/NTask × log(N/NTask)) compute, and gives balance within 1-2%.
  */
-void split_across_tasks_as_slabs(float *x, float *y, float *z,
+void split_across_tasks_as_slabs(float *x, float *y, float *z, float *snapshot_h,
                                   uint64_t *NumPart,
                                   float xc, float yc, float zc,
                                   float lbox, float BoxSize)
@@ -193,7 +193,8 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z,
     float *posx = (float *)malloc((size_t)num_proc * sizeof(float));
     float *posy = (float *)malloc(num_proc * sizeof(float));
     float *posz = (float *)malloc(num_proc * sizeof(float));
-    if (!posx || !posy || !posz) {
+    float *new_h = snapshot_h ? malloc((num_proc ? num_proc : 1) * sizeof(float)) : NULL;
+    if (!posx || !posy || !posz || (snapshot_h && !new_h)) {
         fprintf(stderr, "Task %d: malloc failed\n", ThisTask);
         MPI_Abort(MPI_COMM_WORLD, 1);
     }
@@ -206,6 +207,7 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z,
         posx[j + noffset] = x[src];
         posy[j + noffset] = y[src];
         posz[j + noffset] = z[src];
+        if (snapshot_h) new_h[j + noffset] = snapshot_h[src];
     }
 
     /* Exchange with other tasks */
@@ -238,6 +240,12 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z,
                      rb, nrec,  MPI_FLOAT, i, i, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
         for (j = 0; j < nrec; j++) posz[j + noffset] = rb[j];
 
+        if (snapshot_h) {
+            for (j = 0; j < nsend; j++) sb[j] = snapshot_h[pid[i][j]];
+            MPI_Sendrecv(sb, nsend, MPI_FLOAT, i, ThisTask,
+                         rb, nrec, MPI_FLOAT, i, i, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+            for (j = 0; j < nrec; j++) new_h[j + noffset] = rb[j];
+        }
         free(sb); free(rb);
     }
 
@@ -253,6 +261,8 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z,
     memcpy(y, posy, num_proc * sizeof(float));
     memcpy(z, posz, num_proc * sizeof(float));
 
+    if (snapshot_h) memcpy(snapshot_h, new_h, num_proc * sizeof(float));
+    free(new_h);
     free(posx); free(posy); free(posz);
     for (i = 0; i < NTask; i++) free(pid[i]);
     free(pid); free(num_x); free(num_gather);

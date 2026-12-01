@@ -94,7 +94,7 @@ static float h_from_node_density(const kd_tree_t *tree, const float *q,
 static void fast_smoothing_lengths_internal(
     uint64_t num_part, float *smoothing_length, int num_ngb,
     float *posx, float *posy, float *posz,
-    float vox_size, float eta, int render_width)
+    float vox_size, float eta, int render_width, const float *snapshot_h)
 {
     const int G = SMOOTH_GRID, G2 = G*G, G3 = G*G*G;
     float ref_width = (render_width > 0) ? (float)render_width : 768.0f;
@@ -170,6 +170,7 @@ static void fast_smoothing_lengths_internal(
             reduction(+:n_skipped) reduction(+:n_capped)
 #endif
     for (uint64_t i=0;i<num_part;i++) {
+        if (snapshot_h && snapshot_h[i] > 0) continue;
         /* Trilinear interpolation — no cell-wall stepping */
         float fx=(posx[i]-xlo)*inv_dx-0.5f, fy=(posy[i]-ylo)*inv_dy-0.5f, fz=(posz[i]-zlo)*inv_dz-0.5f;
         int ix=(int)floorf(fx); float tx=fx-ix;
@@ -244,7 +245,7 @@ static void save_smoothing_cache(const char *path, uint64_t num_part, int num_ng
 void find_neighbours_cached(uint64_t num_part, float *smoothing_length, int num_ngb,
                              float *posx, float *posy, float *posz,
                              float xmin_arg, float ymin_arg, float zmin_arg,
-                             float eta, const char *cache_file)
+                             float eta, const char *cache_file, const float *snapshot_h)
 {
     if (num_part == 0) return;
     if (num_part > SIZE_MAX / (KD_NDIM * sizeof(float))) {
@@ -329,6 +330,7 @@ void find_neighbours_cached(uint64_t num_part, float *smoothing_length, int num_
     {
         #pragma omp for schedule(dynamic, 1024) nowait
         for (uint64_t i = 0; i < num_part; i++) {
+            if (snapshot_h && snapshot_h[i] > 0) continue;
             float q[KD_NDIM];
             q[0] = posx[i] - data_xmin;
             q[1] = posy[i] - data_ymin;
@@ -344,6 +346,7 @@ void find_neighbours_cached(uint64_t num_part, float *smoothing_length, int num_
     }
 #else
     for (uint64_t i = 0; i < num_part; i++) {
+        if (snapshot_h && snapshot_h[i] > 0) continue;
         float q[KD_NDIM];
         q[0] = posx[i] - data_xmin;
         q[1] = posy[i] - data_ymin;
@@ -378,6 +381,7 @@ void find_neighbours_cached(uint64_t num_part, float *smoothing_length, int num_
         float *heap_r2 = (float *)malloc(num_ngb * sizeof(float));
         #pragma omp for schedule(dynamic, 512) nowait
         for (uint64_t i = 0; i < num_part; i++) {
+            if (snapshot_h && snapshot_h[i] > 0) continue;
             float q[KD_NDIM];
             q[0] = posx[i] - data_xmin;
             q[1] = posy[i] - data_ymin;
@@ -397,6 +401,7 @@ void find_neighbours_cached(uint64_t num_part, float *smoothing_length, int num_
     {
         float *heap_r2 = (float *)malloc(num_ngb * sizeof(float));
         for (uint64_t i = 0; i < num_part; i++) {
+            if (snapshot_h && snapshot_h[i] > 0) continue;
             float q[KD_NDIM];
             q[0] = posx[i] - data_xmin;
             q[1] = posy[i] - data_ymin;
@@ -444,7 +449,7 @@ void find_neighbours(uint64_t num_part, float *smoothing_length, int num_ngb,
     find_neighbours_cached(num_part, smoothing_length, num_ngb,
                            posx, posy, posz,
                            xmin_arg, ymin_arg, zmin_arg,
-                           eta, NULL);
+                           eta, NULL, NULL);
 }
 
 /*
@@ -461,7 +466,7 @@ void find_neighbours(uint64_t num_part, float *smoothing_length, int num_ngb,
 void find_neighbours_fast(uint64_t num_part, float *smoothing_length, int num_ngb,
                            float *posx, float *posy, float *posz,
                            float xmin_arg, float ymin_arg, float zmin_arg,
-                           float eta, const char *cache_file, int render_width)
+                           float eta, const char *cache_file, int render_width, const float *snapshot_h)
 {
     if (num_part == 0) return;
     if (num_part > SIZE_MAX / (KD_NDIM * sizeof(float))) {
@@ -483,7 +488,7 @@ void find_neighbours_fast(uint64_t num_part, float *smoothing_length, int num_ng
 #endif
 
     fast_smoothing_lengths_internal(num_part, smoothing_length, num_ngb,
-                                     posx, posy, posz, xmin_arg, eta, render_width);
+                                     posx, posy, posz, xmin_arg, eta, render_width, snapshot_h);
 
 #ifdef ENABLE_MPI
     fprintf(stdout, "find_neighbours (fast): %.2f s (wall)\n",

@@ -70,16 +70,16 @@ uint64_t deposit_sph_2d(uint64_t n_packed,
         int y_hi = (uint64_t)(tid + 1) * height / NThreads;
         int n_rows = y_hi - y_lo;
         float *local = (float *)calloc((size_t)n_rows * full_width, sizeof(float));
-        if (!local) goto d2d_done;
 #else
     {
         int y_lo = 0, y_hi = height, n_rows = height;
         float *local = data2d;
 #endif
-        /* dx2 must hold up to 2*(2*MAX_H_DEPOSIT_PX)+1 entries.
-         * At MAX_H_DEPOSIT_PX=41px: dnxy = ceil(2*41) = 82, nx <= 2*82+1 = 165.
-         * Use 512 as a safe upper bound for any realistic cap value. */
-        float dx2[512];
+        /* A snapshot kernel can span the whole image. */
+        float dx2[full_width];
+#ifdef ENABLE_OPENMP
+        if (!local) goto d2d_done;
+#endif
 
         for (uint64_t ii = 0; ii < n_packed; ii++) {
             float px    = particles[ii].px;
@@ -91,16 +91,14 @@ uint64_t deposit_sph_2d(uint64_t n_packed,
             if (py - sup >= (float)y_hi) continue;
             if (px + sup < 0.0f || px - sup >= (float)full_width) continue;
 
-            int dnxy = (int)ceilf(sup);
             float h_inv = 1.0f / dh_px;
             float norm  = h_inv * h_inv;
 
-            int iy0 = (int)py - dnxy; if (iy0 < y_lo) iy0 = y_lo;
-            int iy1 = (int)py + dnxy + 1; if (iy1 > y_hi) iy1 = y_hi;
-            int ix0 = (int)px - dnxy; if (ix0 < 0) ix0 = 0;
-            int ix1 = (int)px + dnxy + 1; if (ix1 > full_width) ix1 = full_width;
-            int nx = ix1 - ix0; if (nx <= 0) continue;
-            if (nx > 512) nx = 512;  /* guard: should never trigger with sane h cap */
+            int iy0 = (int)fmaxf((float)y_lo, floorf(py - sup));
+            int iy1 = (int)fminf((float)y_hi, ceilf(py + sup) + 1);
+            int ix0 = (int)fmaxf(0, floorf(px - sup));
+            int ix1 = (int)fminf((float)full_width, ceilf(px + sup) + 1);
+            int nx = ix1 - ix0;
 
             for (int k = 0; k < nx; k++) {
                 float dx = (float)(ix0 + k) + 0.5f - px;

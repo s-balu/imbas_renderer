@@ -34,7 +34,7 @@ void read_hdf5_header(const char *root, struct sim_info *header,
 void read_particles_from_hdf5(const char *filename,
                               float *x, float *y, float *z,
                               uint64_t *partid,
-                              int *ptype, int NumFiles,
+                              int *ptype, float *snapshot_h, int NumFiles,
                               uint64_t capacity, uint64_t *NumPartRead);
 
 #endif /* RENDER_IMAGE_IO_H */

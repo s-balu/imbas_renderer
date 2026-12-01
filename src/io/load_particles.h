@@ -7,6 +7,7 @@
 typedef struct {
     float *x, *y, *z;
     int *ptype;
+    float *snapshot_h;  /* IMBAS kernel scale; zero when unavailable */
     uint64_t count;
 } particle_set_t;
 

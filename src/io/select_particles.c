@@ -18,7 +18,7 @@
  * In periodic builds, retain the periodic image nearest the view centre
  * so rotation, decomposition, and deposition use the selected position.
  */
-void select_particles(float *x, float *y, float *z, int *ptype,
+void select_particles(float *x, float *y, float *z, int *ptype, float *snapshot_h,
                       double BoxSize, uint64_t NumPart,
                       float xc, float yc, float zc, float lbox,
                       int ptype_mask, uint64_t *NumPartKeep)
@@ -69,6 +69,7 @@ void select_particles(float *x, float *y, float *z, int *ptype,
             y    [*NumPartKeep] = pos[1];
             z    [*NumPartKeep] = pos[2];
             ptype[*NumPartKeep] = ptype[i];
+            if (snapshot_h) snapshot_h[*NumPartKeep] = snapshot_h[i];
             (*NumPartKeep)++;
         }
     }

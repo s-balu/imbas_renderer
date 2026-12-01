@@ -24,7 +24,7 @@
  * Sets *NumPartKeep to the number of particles that passed.
  * Pass ptype_mask = -1 to keep all types.
  */
-void select_particles(float *x, float *y, float *z, int *ptype,
+void select_particles(float *x, float *y, float *z, int *ptype, float *snapshot_h,
                       double BoxSize, uint64_t NumPart,
                       float xc, float yc, float zc, float lbox,
                       int ptype_mask, uint64_t *NumPartKeep);
@@ -33,7 +33,7 @@ void select_particles(float *x, float *y, float *z, int *ptype,
 /* MPI slab decomposition (split_across_tasks.c)                        */
 /* ------------------------------------------------------------------ */
 
-void split_across_tasks_as_slabs(float *x, float *y, float *z,
+void split_across_tasks_as_slabs(float *x, float *y, float *z, float *snapshot_h,
                                   uint64_t *NumPart,
                                   float xc, float yc, float zc,
                                   float lbox, float BoxSize);
@@ -52,7 +52,7 @@ void find_neighbours_cached(uint64_t num_part, float *smoothing_length,
                              int num_ngb,
                              float *posx, float *posy, float *posz,
                              float xmin_arg, float ymin_arg, float zmin_arg,
-                             float sph_eta, const char *cache_file);
+                             float sph_eta, const char *cache_file, const float *snapshot_h);
 
 /*
  * O(N) density-grid smoothing length estimator.
@@ -65,7 +65,7 @@ void find_neighbours_fast(uint64_t num_part, float *smoothing_length,
                            float *posx, float *posy, float *posz,
                            float xmin_arg, float ymin_arg, float zmin_arg,
                            float sph_eta, const char *cache_file,
-                           int render_width);
+                           int render_width, const float *snapshot_h);
 
 /* ------------------------------------------------------------------ */
 /* Density deposit and projection (smooth_to_mesh.c)                    */
@@ -85,7 +85,7 @@ void find_neighbours_fast(uint64_t num_part, float *smoothing_length,
  * NONPERIODIC builds always clip. MPI local-grid edges never define a period.
  * Output is written to data[width * height] in row-major order.
  */
-void smooth_to_mesh(uint64_t NumPart, float *smoothing_length,
+void smooth_to_mesh(uint64_t NumPart, float *smoothing_length, const float *snapshot_h,
                     float *x, float *y, float *z,
                     float xc, float yc, float zc, float lbox,
                     float theta,

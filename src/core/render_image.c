@@ -86,11 +86,11 @@ static int prepare_frame_particles(frame_particles_t *frame, const cli_args_t *c
         return -1;
     }
     select_particles(particles->x, particles->y, particles->z, particles->ptype,
-                     header->BoxSize, particles->count, xc, yc, zc,
+                     particles->snapshot_h, header->BoxSize, particles->count, xc, yc, zc,
                      cfg->lbox, cfg->ptype_mask, &particles->count);
 #ifdef ENABLE_MPI
     split_across_tasks_as_slabs(particles->x, particles->y, particles->z,
-                                &particles->count, xc, yc, zc,
+                                particles->snapshot_h, &particles->count, xc, yc, zc,
                                 (float)cfg->lbox, (float)header->BoxSize);
 #endif
     uint64_t selected = particles->count;
@@ -109,7 +109,7 @@ static int prepare_frame_particles(frame_particles_t *frame, const cli_args_t *c
             return -1;
         }
         frame->smoothing_length = compute_smoothing_lengths(cfg, particles->x, particles->y,
-                                    particles->z, particles->count, xc, yc, zc);
+                                    particles->z, particles->count, particles->snapshot_h);
 #ifdef KERNEL_SMOOTHING
         if (!frame->smoothing_length) {
             fprintf(stderr, "Cannot allocate smoothing lengths\n");
@@ -175,6 +175,7 @@ static void print_usage(const char *prog)
         "  [-interp_frac <f>]      Interpolate between snap_a and snap_b, 0<=f<=1\n"
         "\n"
         "Kernel smoothing (requires -DKERNEL_SMOOTHING):\n"
+        "  Uses stored GADGET smoothing radii when available; estimates missing values.\n"
         "  [-num_ngb <N>]          Neighbours for h estimate (default 32)\n"
         "  [-sph_eta <val>]        h = eta*dist_Nth_ngb (default 1.2)\n"
         "  [-sph_cache <file>]     Cache smoothing lengths to file\n"
@@ -315,7 +316,7 @@ int main(int argc, char *argv[])
             rotate_particles(particles->x, particles->y, particles->z, rx, ry, rz,
                              particles->count, xc, yc, zc, cfg.rot_axis, cfg.rot_dangle, iter);
             tstart = clock();
-            smooth_to_mesh(particles->count, frame.smoothing_length, rx, ry, rz,
+            smooth_to_mesh(particles->count, frame.smoothing_length, particles->snapshot_h, rx, ry, rz,
                            xc, yc, zc, BoundingBox, (float)effective_ngrid_z,
                            IMAGE_DIMENSIONX, IMAGE_DIMENSIONY, periodic_grid, data);
             tfinish = clock();

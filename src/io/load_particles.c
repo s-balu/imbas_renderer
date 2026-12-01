@@ -170,6 +170,7 @@ void free_particles(particle_set_t *particles)
     free(particles->y);
     free(particles->z);
     free(particles->ptype);
+    free(particles->snapshot_h);
     *particles = (particle_set_t){0};
 }
 
@@ -178,6 +179,10 @@ static int allocate_particles(particle_set_t *particles, uint64_t capacity)
     if (capacity > SIZE_MAX / sizeof(float) || capacity > SIZE_MAX / sizeof(int))
         return -1;
     size_t n = capacity ? (size_t)capacity : 1;
+#ifdef KERNEL_SMOOTHING
+    particles->snapshot_h = calloc(n, sizeof(float));
+    if (!particles->snapshot_h) return -1;
+#endif
     particles->x = malloc(n * sizeof(float));
     particles->y = malloc(n * sizeof(float));
     particles->z = malloc(n * sizeof(float));
@@ -203,7 +208,7 @@ static int read_snapshot(const char *root, int files, uint64_t capacity,
         if (!ids) return -1;
     }
     read_particles_from_hdf5(root, particles->x, particles->y, particles->z,
-                             ids, particles->ptype, files, capacity, &particles->count);
+                             ids, particles->ptype, particles->snapshot_h, files, capacity, &particles->count);
     if (!index || !particles->count) {
         free(ids);
         return 0;
@@ -240,6 +245,7 @@ static uint64_t match_ids(const id_index_t *reference, uint64_t count,
         matched->y[dst] = source->y[src];
         matched->z[dst] = source->z[src];
         matched->ptype[dst] = source->ptype[src];
+        if (matched->snapshot_h) matched->snapshot_h[dst] = source->snapshot_h[src];
         matches++;
     }
     return matches;
@@ -301,6 +307,15 @@ static int interpolate_particles(const cli_args_t *cfg, float box, particle_set_
     float t = cfg->interp_frac, t2 = t*t, t3 = t2*t;
     hermite_basis_t h = {2*t3 - 3*t2 + 1, t3 - 2*t2 + t,
                          -2*t3 + 3*t2, t3 - t2};
+
+    if (a->snapshot_h) {
+        for (uint64_t i = 0; i < a->count; i++) {
+            if (inputs->b.ptype[i] < 0 || t == 0) continue;
+            float ha = a->snapshot_h[i], hb = inputs->b.snapshot_h[i];
+            if (t == 1) a->snapshot_h[i] = hb;
+            else a->snapshot_h[i] = ha > 0 && hb > 0 ? (1-t)*ha + t*hb : 0;
+        }
+    }
 
     if (hermite3_mode(cfg)) {
         if (load_matched_snapshot(cfg->snap_prev, reference, a->count, &inputs->prev) != 0)

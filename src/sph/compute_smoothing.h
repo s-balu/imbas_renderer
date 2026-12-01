@@ -16,7 +16,7 @@
 /*
  * compute_smoothing_lengths()
  *
- * Allocates and fills a smoothing-length array for every particle.
+ * Copies snapshot kernel scales and estimates only missing (zero) entries.
  * Uses the fast O(N) grid estimator if cfg->fast_smooth is set,
  * otherwise uses the cached exact KNN search.
  *
@@ -26,6 +26,6 @@
 float *compute_smoothing_lengths(const cli_args_t *cfg,
                                  float *x, float *y, float *z,
                                  uint64_t NumPart,
-                                 double xc, double yc, double zc);
+                                 const float *snapshot_h);
 
 #endif /* COMPUTE_SMOOTHING_H */

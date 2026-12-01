@@ -157,7 +157,7 @@ static void read_dataset_rows(hid_t group, const char *name, hid_t type,
 }
 
 void read_particles_from_hdf5(const char *root, float *x, float *y, float *z,
-                              uint64_t *ids, int *ptype, int files,
+                              uint64_t *ids, int *ptype, float *snapshot_h, int files,
                               uint64_t capacity, uint64_t *particles_read)
 {
     for (int part = 0; part < files; part++) {
@@ -200,6 +200,25 @@ void read_particles_from_hdf5(const char *root, float *x, float *y, float *z,
                 ptype[base + i] = type;
             }
             free(coords);
+            if (snapshot_h) {
+                /* GADGET/GIZMO HSML is the support radius; our spline ends at 2h. */
+                const char *fields[] = {"SmoothingLength", "KernelMaxRadius", "Hsml", "HSML"};
+                for (size_t field = 0; field < sizeof(fields)/sizeof(fields[0]); field++) {
+                    htri_t exists = H5Lexists(group, fields[field], H5P_DEFAULT);
+                    if (exists < 0) snapshot_error(fields[field]);
+                    if (!exists) continue;
+                    float *h = snapshot_h + base;
+                    read_dataset_rows(group, fields[field], H5T_NATIVE_FLOAT, 1,
+                                      counts[type], first, n, h);
+                    for (uint64_t i = 0; i < n; i++) {
+                        /* Inspect IEEE bits because our build enables -ffast-math. */
+                        uint32_t bits;
+                        memcpy(&bits, &h[i], sizeof(bits));
+                        h[i] = bits < UINT32_C(0x7f800000) ? 0.5f*h[i] : 0;
+                    }
+                    break;
+                }
+            }
             if (ids)
                 read_dataset_rows(group, "ParticleIDs", H5T_NATIVE_UINT64, 1,
                                   counts[type], first, n, ids + base);

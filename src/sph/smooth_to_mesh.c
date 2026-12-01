@@ -231,7 +231,7 @@ static uint64_t deposit_cic_yrange(uint64_t NumPart,
 /* ================================================================== */
 /* Public entry point                                                   */
 /* ================================================================== */
-void smooth_to_mesh(uint64_t NumPart, float *smoothing_length,
+void smooth_to_mesh(uint64_t NumPart, float *smoothing_length, const float *snapshot_h,
                     float *x, float *y, float *z,
                     float xc, float yc, float zc, float lbox,
                     float theta,
@@ -318,15 +318,15 @@ void smooth_to_mesh(uint64_t NumPart, float *smoothing_length,
         float vox_inv_diag = (float)width / lbox;
         uint64_t n_zero=0, n_small=0, n_med=0, n_large=0, n_huge=0;
         float h_max_seen = 0.0f;
-        uint64_t estimated_voxel_writes = 0;
+        double estimated_voxel_writes = 0;
         for (uint64_t pi = 0; pi < NumPart; pi++) {
             float h = smoothing_length[pi];
             if (h <= 0.0f) { n_zero++; continue; }
             if (h > h_max_seen) h_max_seen = h;
             float dh_px = h * vox_inv_diag;
-            int dn = (int)ceilf(2.0f * dh_px);
-            uint64_t stencil = (uint64_t)(2*dn+1)*(2*dn+1)*((int)ceilf(2.0f*h*(float)depth/lbox)*2+1);
-            estimated_voxel_writes += stencil;
+            double xy_side = 2*ceil(2.0*dh_px) + 1;
+            double z_side = 2*ceil(2.0*h*depth/lbox) + 1;
+            estimated_voxel_writes += xy_side * xy_side * z_side;
             if      (dh_px <  2) n_small++;
             else if (dh_px <  8) n_med++;
             else if (dh_px < 16) n_large++;
@@ -398,7 +398,7 @@ void smooth_to_mesh(uint64_t NumPart, float *smoothing_length,
         if (h_cap_pct > h_cap_px) h_cap_px = h_cap_pct;
         float h_cap_p = h_cap_px / vox_inv_p;
 
-        fprintf(stdout, "  h pixel cap: %.1f px (MAX_H_DEPOSIT_PX=%d, 1%%=%.1f px)\n",
+        fprintf(stdout, "  estimated h pixel cap: %.1f px (MAX_H_DEPOSIT_PX=%d, 1%%=%.1f px)\n",
                 h_cap_px, MAX_H_DEPOSIT_PX, h_cap_pct);
 
         /* Skip threshold: omit particles whose kernel exceeds MAX_H_SKIP_PX pixels
@@ -422,8 +422,11 @@ void smooth_to_mesh(uint64_t NumPart, float *smoothing_length,
         for (uint64_t i = 0; i < NumPart; i++) {
             float h = smoothing_length[i];
             if (h <= 0.0f) continue;
-            if (h > h_skip_p) { n_skipped_diffuse++; continue; }  /* too diffuse — skip */
-            if (h > h_cap_p)  h = h_cap_p;
+            /* Resolution caps apply only to visualization estimates. */
+            if (snapshot_h[i] == 0) {
+                if (h > h_skip_p) { n_skipped_diffuse++; continue; }
+                if (h > h_cap_p) h = h_cap_p;
+            }
             packed[n_packed].px = (x[i] - xc) * vox_inv_p + 0.5f * width;
             packed[n_packed].py = (y[i] - yc) * voy_inv_p + 0.5f * height;
             packed[n_packed].h  = h * vox_inv_p;  /* store h in pixels */
