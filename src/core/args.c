@@ -7,6 +7,7 @@
 #include <string.h>
 #include <math.h>
 #include <stdint.h>
+#include <limits.h>
 
 #include "args.h"
 #include "colormap.h"
@@ -39,10 +40,10 @@ void cli_args_default(cli_args_t *args)
 }
 
 /* ------------------------------------------------------------------ */
-/* Scene preset (non-static so config.c can call it)                   */
+/* Scene presets                   */
 /* ------------------------------------------------------------------ */
 
-void apply_scene_preset(cli_args_t *args, const char *scene)
+static void apply_scene_preset(cli_args_t *args, const char *scene)
 {
     if (strcmp(scene, "cluster") == 0) {
         args->rcfg.auto_pct_lo  = 0.05f;
@@ -77,165 +78,275 @@ void apply_scene_preset(cli_args_t *args, const char *scene)
 /* Parser                                                               */
 /* ------------------------------------------------------------------ */
 
+typedef enum {
+    OPT_RENDER, OPT_REMOVED,
+    OPT_SNAP_A,
+    OPT_SNAP_B,
+    OPT_SNAP_PREV,
+    OPT_SNAP_NEXT,
+    OPT_INPUT,
+    OPT_OUTPUT,
+    OPT_UNITS,
+    OPT_XC,
+    OPT_YC,
+    OPT_ZC,
+    OPT_LBOX,
+    OPT_ITMAX,
+    OPT_ZOOM,
+    OPT_ZOOM_FACTOR,
+    OPT_ROT_DANGLE,
+    OPT_ROT_AXIS,
+    OPT_PTYPE,
+    OPT_SCENE,
+    OPT_NUM_NGB,
+    OPT_SPH_ETA,
+    OPT_SPH_CACHE,
+    OPT_INTERP_FRAC,
+    OPT_NGRID_Z,
+    OPT_ALL_TYPES,
+    OPT_GAS,
+    OPT_DARK_MATTER,
+    OPT_STARS,
+    OPT_REVERSE_COLORMAP,
+    OPT_LINEAR_SCALE,
+    OPT_NO_AUTO_LEVELS,
+    OPT_LOCK_LEVELS,
+    OPT_FAST_SMOOTH,
+} option_id_t;
+
+typedef struct {
+    const char *name;
+    option_id_t id;
+    int is_flag;
+} option_t;
+
+static const option_t options[] = {
+    {"snap_a", OPT_SNAP_A, 0},
+    {"snap_b", OPT_SNAP_B, 0},
+    {"snap_prev", OPT_SNAP_PREV, 0},
+    {"snap_next", OPT_SNAP_NEXT, 0},
+    {"input", OPT_INPUT, 0},
+    {"output", OPT_OUTPUT, 0},
+    {"units", OPT_UNITS, 0},
+    {"xc", OPT_XC, 0},
+    {"yc", OPT_YC, 0},
+    {"zc", OPT_ZC, 0},
+    {"lbox", OPT_LBOX, 0},
+    {"itmax", OPT_ITMAX, 0},
+    {"zoom", OPT_ZOOM, 0},
+    {"zoom_factor", OPT_ZOOM_FACTOR, 0},
+    {"rot_dangle", OPT_ROT_DANGLE, 0},
+    {"rot_axis", OPT_ROT_AXIS, 0},
+    {"ptype", OPT_PTYPE, 0},
+    {"scene", OPT_SCENE, 0},
+    {"num_ngb", OPT_NUM_NGB, 0},
+    {"sph_eta", OPT_SPH_ETA, 0},
+    {"sph_cache", OPT_SPH_CACHE, 0},
+    {"interp_frac", OPT_INTERP_FRAC, 0},
+    {"ngrid_z", OPT_NGRID_Z, 0},
+    {"all_types", OPT_ALL_TYPES, 1},
+    {"gas", OPT_GAS, 1},
+    {"dark_matter", OPT_DARK_MATTER, 1},
+    {"stars", OPT_STARS, 1},
+    {"reverse_colormap", OPT_REVERSE_COLORMAP, 1},
+    {"linear_scale", OPT_LINEAR_SCALE, 1},
+    {"no_auto_levels", OPT_NO_AUTO_LEVELS, 1},
+    {"lock_levels", OPT_LOCK_LEVELS, 1},
+    {"fast_smooth", OPT_FAST_SMOOTH, 1},
+    {"colormap", OPT_RENDER, 0},
+    {"opacity", OPT_RENDER, 0},
+    {"opacity_func", OPT_RENDER, 0},
+    {"opacity_gamma", OPT_RENDER, 0},
+    {"opacity_threshold", OPT_RENDER, 0},
+    {"vmin", OPT_RENDER, 0},
+    {"vmax", OPT_RENDER, 0},
+    {"colormap_file", OPT_RENDER, 0},
+    {"bg_color", OPT_RENDER, 0},
+    {"auto_pct_lo", OPT_RENDER, 0},
+    {"auto_pct_hi", OPT_RENDER, 0},
+    {"snap_dt", OPT_REMOVED, 0},
+};
+
+static const option_t *find_option(const char *name)
+{
+    for (size_t i = 0; i < sizeof(options) / sizeof(options[0]); i++)
+        if (strcmp(name, options[i].name) == 0) return &options[i];
+    return NULL;
+}
+
+static void add_particle_type(cli_args_t *args, int type)
+{
+    if (type < 0 || type >= (int)(sizeof(int) * CHAR_BIT)) return;
+    if (args->ptype_mask == (1 << 1)) args->ptype_mask = 0;
+    args->ptype_mask |= 1U << type;
+}
+
+static int apply_option(cli_args_t *args, const option_t *option, const char *value)
+{
+    int enabled = option->is_flag && (strcmp(value, "true") == 0 || strcmp(value, "yes") == 0 ||
+                                     strcmp(value, "on") == 0 || strcmp(value, "1") == 0);
+    switch (option->id) {
+    case OPT_SNAP_A:
+        snprintf(args->snap_a, sizeof(args->snap_a), "%s", value);
+        break;
+    case OPT_SNAP_B:
+        snprintf(args->snap_b, sizeof(args->snap_b), "%s", value);
+        break;
+    case OPT_SNAP_PREV:
+        snprintf(args->snap_prev, sizeof(args->snap_prev), "%s", value);
+        break;
+    case OPT_SNAP_NEXT:
+        snprintf(args->snap_next, sizeof(args->snap_next), "%s", value);
+        break;
+    case OPT_INPUT:
+        snprintf(args->file_root, sizeof(args->file_root), "%s", value);
+        break;
+    case OPT_OUTPUT:
+        snprintf(args->image_file_root, sizeof(args->image_file_root), "%s", value);
+        break;
+    case OPT_UNITS:
+        args->boxunits = atoi(value);
+        break;
+    case OPT_XC:
+        args->xcen = atof(value);
+        break;
+    case OPT_YC:
+        args->ycen = atof(value);
+        break;
+    case OPT_ZC:
+        args->zcen = atof(value);
+        break;
+    case OPT_LBOX:
+        args->lbox = atof(value);
+        break;
+    case OPT_ITMAX:
+        args->itmax = atoi(value);
+        break;
+    case OPT_ZOOM:
+        args->zoom = atoi(value);
+        break;
+    case OPT_ZOOM_FACTOR: {
+        float factor = (float)atof(value);
+        if (factor > 0 && factor < 1)
+            args->zoom_factor = factor;
+        else
+            fprintf(stderr, "zoom_factor must be in (0,1), got '%s' — ignored\n", value);
+        break;
+    }
+    case OPT_ROT_DANGLE:
+        args->rot_dangle = atof(value);
+        break;
+    case OPT_ROT_AXIS: {
+        float x, y, z;
+        if (sscanf(value, "%f,%f,%f", &x, &y, &z) == 3) {
+            float length = sqrtf(x*x + y*y + z*z);
+            if (length > 0) {
+                args->rot_axis[0] = x / length;
+                args->rot_axis[1] = y / length;
+                args->rot_axis[2] = z / length;
+                break;
+            }
+        }
+        fprintf(stderr, "rot_axis expects a nonzero x,y,z vector, got '%s' — ignored\n", value);
+        break;
+    }
+    case OPT_PTYPE:
+        add_particle_type(args, atoi(value));
+        break;
+    case OPT_SCENE:
+        apply_scene_preset(args, value);
+        break;
+    case OPT_NUM_NGB:
+        args->num_ngb = atoi(value);
+        break;
+    case OPT_SPH_ETA:
+        args->sph_eta = atof(value);
+        break;
+    case OPT_SPH_CACHE:
+        snprintf(args->sph_cache, sizeof(args->sph_cache), "%s", value);
+        break;
+    case OPT_INTERP_FRAC:
+        args->interp_frac = (float)atof(value);
+        args->interp_frac_set = 1;
+        break;
+    case OPT_NGRID_Z:
+        args->ngrid_z = atoi(value);
+        break;
+    case OPT_ALL_TYPES:
+        if (enabled) args->ptype_mask = -1;
+        break;
+    case OPT_GAS:
+        if (enabled) add_particle_type(args, 0);
+        break;
+    case OPT_DARK_MATTER:
+        if (enabled) add_particle_type(args, 1);
+        break;
+    case OPT_STARS:
+        if (enabled) add_particle_type(args, 4);
+        break;
+    case OPT_REVERSE_COLORMAP:
+        if (enabled) args->rcfg.reverse = 1;
+        break;
+    case OPT_LINEAR_SCALE:
+        if (enabled) args->rcfg.log_scale = 0;
+        break;
+    case OPT_NO_AUTO_LEVELS:
+        if (enabled) args->rcfg.auto_levels = 0;
+        break;
+    case OPT_LOCK_LEVELS:
+        args->lock_levels = enabled;
+        break;
+    case OPT_FAST_SMOOTH:
+        args->fast_smooth = enabled;
+        break;
+
+    case OPT_RENDER:
+        render_config_parse_arg(&args->rcfg, option->name, value);
+        break;
+    case OPT_REMOVED:
+        fprintf(stderr, "snap_dt is no longer supported; interpolation requires snap_a and snap_b\n");
+        return -1;
+    }
+    return 0;
+}
+
+int apply_config_option(cli_args_t *args, const char *name, const char *value)
+{
+    const option_t *option = find_option(name);
+    if (!option) {
+        fprintf(stderr, "config: unknown key '%s' — ignored\n", name);
+        return 0;
+    }
+    return apply_option(args, option, value);
+}
+
 int parse_args(int argc, char *argv[], cli_args_t *args)
 {
-    int i = 1;
-    while (i < argc) {
-        if ((strcmp(argv[i], "-snap_a") == 0 || strcmp(argv[i], "-snap_b") == 0 ||
-             strcmp(argv[i], "-snap_prev") == 0 || strcmp(argv[i], "-snap_next") == 0) &&
-            i + 1 >= argc) {
-            fprintf(stderr, "Error: %s requires a snapshot path\n", argv[i]);
-            return -1;
-        }
-
-        /* ---- Config file ---- */
-        if (strcmp(argv[i], "-config") == 0)
-            snprintf(args->config_path, sizeof(args->config_path),
-                     "%s", argv[++i]);
-
-        /* ---- I/O ---- */
-        else if (strcmp(argv[i], "-input")  == 0)
-            snprintf(args->file_root, sizeof(args->file_root),
-                     "%s", argv[++i]);
-        else if (strcmp(argv[i], "-output") == 0)
-            snprintf(args->image_file_root, sizeof(args->image_file_root),
-                     "%s", argv[++i]);
-
-        /* ---- Hermite snapshot paths ---- */
-        else if (strcmp(argv[i], "-snap_prev") == 0)
-            snprintf(args->snap_prev, sizeof(args->snap_prev), "%s", argv[++i]);
-        else if (strcmp(argv[i], "-snap_a") == 0)
-            snprintf(args->snap_a, sizeof(args->snap_a), "%s", argv[++i]);
-        else if (strcmp(argv[i], "-snap_b") == 0)
-            snprintf(args->snap_b, sizeof(args->snap_b), "%s", argv[++i]);
-        else if (strcmp(argv[i], "-snap_next") == 0)
-            snprintf(args->snap_next, sizeof(args->snap_next), "%s", argv[++i]);
-
-        /* ---- View / simulation ---- */
-        else if (strcmp(argv[i], "-units") == 0) args->boxunits = atoi(argv[++i]);
-        else if (strcmp(argv[i], "-xc")    == 0) args->xcen     = atof(argv[++i]);
-        else if (strcmp(argv[i], "-yc")    == 0) args->ycen     = atof(argv[++i]);
-        else if (strcmp(argv[i], "-zc")    == 0) args->zcen     = atof(argv[++i]);
-        else if (strcmp(argv[i], "-lbox")  == 0) args->lbox     = atof(argv[++i]);
-        else if (strcmp(argv[i], "-itmax") == 0) args->itmax    = atoi(argv[++i]);
-        else if (strcmp(argv[i], "-zoom")  == 0) args->zoom     = atoi(argv[++i]);
-        else if (strcmp(argv[i], "-zoom_factor") == 0) {
-            float zf = (float)atof(argv[++i]);
-            if (zf <= 0.0f || zf >= 1.0f) {
-                fprintf(stderr,
-                        "zoom_factor must be in (0,1), got %g — using 0.5\n", zf);
-                zf = 0.5f;
-            }
-            args->zoom_factor = zf;
-        }
-
-        /* ---- Rotation ---- */
-        else if (strcmp(argv[i], "-rot_dangle") == 0)
-            args->rot_dangle = (float)atof(argv[++i]);
-        else if (strcmp(argv[i], "-rot_axis") == 0) {
-            float x = 0.0f, y = 0.0f, z = 0.0f;
-            sscanf(argv[++i], "%f,%f,%f", &x, &y, &z);
-            float len = sqrtf(x*x + y*y + z*z);
-            if (len > 0.0f) { x /= len; y /= len; z /= len; }
-            args->rot_axis[0] = x;
-            args->rot_axis[1] = y;
-            args->rot_axis[2] = z;
-        }
-
-        /* ---- Particle type selection ---- */
-        else if (strcmp(argv[i], "-all_types") == 0)
-            args->ptype_mask = -1;
-        else if (strcmp(argv[i], "-gas") == 0) {
-            if (args->ptype_mask == (1 << 1)) args->ptype_mask = 0;
-            args->ptype_mask |= (1 << 0);
-        }
-        else if (strcmp(argv[i], "-dark_matter") == 0)
-            args->ptype_mask |= (1 << 1);
-        else if (strcmp(argv[i], "-stars") == 0) {
-            if (args->ptype_mask == (1 << 1)) args->ptype_mask = 0;
-            args->ptype_mask |= (1 << 4);
-        }
-        else if (strcmp(argv[i], "-ptype") == 0) {
-            int t = atoi(argv[++i]);
-            if (t >= 0 && t < (int)(sizeof(int) * 8)) {
-                if (args->ptype_mask == (1 << 1)) args->ptype_mask = 0;
-                args->ptype_mask |= (1 << t);
-            }
-        }
-
-        /* ---- Scene presets ---- */
-        else if (strcmp(argv[i], "-scene") == 0)
-            apply_scene_preset(args, argv[++i]);
-
-        /* ---- Colour / opacity ---- */
-        else if (strcmp(argv[i], "-colormap") == 0)
-            render_config_parse_arg(&args->rcfg, "colormap", argv[++i]);
-        else if (strcmp(argv[i], "-reverse_colormap") == 0)
-            args->rcfg.reverse = 1;
-        else if (strcmp(argv[i], "-opacity") == 0)
-            render_config_parse_arg(&args->rcfg, "opacity", argv[++i]);
-        else if (strcmp(argv[i], "-opacity_func") == 0)
-            render_config_parse_arg(&args->rcfg, "opacity_func", argv[++i]);
-        else if (strcmp(argv[i], "-opacity_gamma") == 0)
-            render_config_parse_arg(&args->rcfg, "opacity_gamma", argv[++i]);
-        else if (strcmp(argv[i], "-opacity_threshold") == 0)
-            render_config_parse_arg(&args->rcfg, "opacity_threshold", argv[++i]);
-        else if (strcmp(argv[i], "-vmin") == 0)
-            render_config_parse_arg(&args->rcfg, "vmin", argv[++i]);
-        else if (strcmp(argv[i], "-vmax") == 0)
-            render_config_parse_arg(&args->rcfg, "vmax", argv[++i]);
-        else if (strcmp(argv[i], "-linear_scale") == 0)
-            args->rcfg.log_scale = 0;
-        else if (strcmp(argv[i], "-colormap_file") == 0)
-            render_config_parse_arg(&args->rcfg, "colormap_file", argv[++i]);
-        else if (strcmp(argv[i], "-bg_color") == 0)
-            render_config_parse_arg(&args->rcfg, "bg_color", argv[++i]);
-
-        /* ---- Auto-levels ---- */
-        else if (strcmp(argv[i], "-no_auto_levels") == 0)
-            args->rcfg.auto_levels = 0;
-        else if (strcmp(argv[i], "-lock_levels") == 0)
-            args->lock_levels = 1;
-        else if (strcmp(argv[i], "-auto_pct_lo") == 0)
-            render_config_parse_arg(&args->rcfg, "auto_pct_lo", argv[++i]);
-        else if (strcmp(argv[i], "-auto_pct_hi") == 0)
-            render_config_parse_arg(&args->rcfg, "auto_pct_hi", argv[++i]);
-
-        /* ---- Kernel smoothing ---- */
-        else if (strcmp(argv[i], "-num_ngb") == 0)
-            args->num_ngb = atoi(argv[++i]);
-        else if (strcmp(argv[i], "-sph_eta") == 0)
-            args->sph_eta = (float)atof(argv[++i]);
-        else if (strcmp(argv[i], "-sph_cache") == 0)
-            snprintf(args->sph_cache, sizeof(args->sph_cache),
-                     "%s", argv[++i]);
-        else if (strcmp(argv[i], "-fast_smooth") == 0)
-            args->fast_smooth = 1;
-
-        /* ---- Time interpolation ---- */
-        else if (strcmp(argv[i], "-interp_frac") == 0) {
-            if (i + 1 >= argc) {
-                fprintf(stderr, "Error: -interp_frac requires a value\n");
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (strcmp(arg, "-config") == 0) {
+            if (++i == argc) {
+                fprintf(stderr, "Error: -config requires a path\n");
                 return -1;
             }
-            args->interp_frac = (float)atof(argv[++i]);
-            args->interp_frac_set = 1;
+            snprintf(args->config_path, sizeof(args->config_path), "%s", argv[i]);
+            continue;
         }
-        else if (strcmp(argv[i], "-snap_dt") == 0) {
-            fprintf(stderr, "Error: -snap_dt is no longer supported; interpolation requires -snap_a and -snap_b\n");
-            return -1;
+        const option_t *option = arg[0] == '-' ? find_option(arg + 1) : NULL;
+        if (!option) {
+            fprintf(stderr, "Warning: unknown argument '%s' — ignored\n", arg);
+            continue;
         }
-
-        /* ---- 3-D grid ---- */
-        else if (strcmp(argv[i], "-ngrid_z") == 0)
-            args->ngrid_z = atoi(argv[++i]);
-
-        else
-            fprintf(stderr, "Warning: unknown argument '%s' — ignored\n", argv[i]);
-
-        i++;
+        const char *value = "true";
+        if (!option->is_flag && option->id != OPT_REMOVED) {
+            if (++i == argc) {
+                fprintf(stderr, "Error: %s requires a value\n", arg);
+                return -1;
+            }
+            value = argv[i];
+        }
+        if (apply_option(args, option, value) != 0) return -1;
     }
-
     return 0;
 }
 

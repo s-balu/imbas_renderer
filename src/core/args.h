@@ -95,7 +95,7 @@ typedef struct {
 
 void cli_args_default(cli_args_t *args);
 int  parse_args(int argc, char *argv[], cli_args_t *args);
-void apply_scene_preset(cli_args_t *args, const char *scene);
+int  apply_config_option(cli_args_t *args, const char *name, const char *value);
 /* Returns an error message for invalid interpolation settings, otherwise NULL. */
 const char *interpolation_error(const cli_args_t *args);
 
