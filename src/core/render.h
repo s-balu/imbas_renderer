@@ -33,7 +33,7 @@ void select_particles(float *x, float *y, float *z, int *ptype, float *snapshot_
 /* MPI slab decomposition (split_across_tasks.c)                        */
 /* ------------------------------------------------------------------ */
 
-void split_across_tasks_as_slabs(float *x, float *y, float *z, float *snapshot_h,
+void split_across_tasks_as_slabs(float **x_rows, float **y_rows, float **z_rows, float **h_rows,
                                   uint64_t *NumPart,
                                   float xc, float yc, float zc,
                                   float lbox, float BoxSize);

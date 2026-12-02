@@ -127,6 +127,7 @@ endif
 INCL := \
     -Isrc/core   \
     -Isrc/io     \
+    -Isrc/layers   \
     -Isrc/tree   \
     -Isrc/sph    \
     -Isrc/render \

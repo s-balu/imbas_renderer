@@ -45,13 +45,14 @@ float get_rand(int seed) { return (float)rand() / RAND_MAX; }
  * of-local-quantiles approach costs O(NTask²) communication (tiny) and
  * O(N/NTask × log(N/NTask)) compute, and gives balance within 1-2%.
  */
-void split_across_tasks_as_slabs(float *x, float *y, float *z, float *snapshot_h,
+void split_across_tasks_as_slabs(float **x_rows, float **y_rows, float **z_rows, float **h_rows,
                                   uint64_t *NumPart,
                                   float xc, float yc, float zc,
                                   float lbox, float BoxSize)
 {
     (void)yc; (void)zc; (void)BoxSize;
 
+    float *x = *x_rows, *y = *y_rows, *z = *z_rows, *snapshot_h = *h_rows;
     int i, j;
     uint64_t local_n = *NumPart;
 
@@ -190,10 +191,11 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z, float *snapshot_h
         fprintf(stderr, "split: particle array size overflow\n");
         MPI_Abort(MPI_COMM_WORLD, 1);
     }
-    float *posx = (float *)malloc((size_t)num_proc * sizeof(float));
-    float *posy = (float *)malloc(num_proc * sizeof(float));
-    float *posz = (float *)malloc(num_proc * sizeof(float));
-    float *new_h = snapshot_h ? malloc((num_proc ? num_proc : 1) * sizeof(float)) : NULL;
+    size_t rows = num_proc ? (size_t)num_proc : 1;
+    float *posx = (float *)malloc(rows * sizeof(float));
+    float *posy = (float *)malloc(rows * sizeof(float));
+    float *posz = (float *)malloc(rows * sizeof(float));
+    float *new_h = snapshot_h ? malloc(rows * sizeof(float)) : NULL;
     if (!posx || !posy || !posz || (snapshot_h && !new_h)) {
         fprintf(stderr, "Task %d: malloc failed\n", ThisTask);
         MPI_Abort(MPI_COMM_WORLD, 1);
@@ -257,13 +259,12 @@ void split_across_tasks_as_slabs(float *x, float *y, float *z, float *snapshot_h
     }
 
     *NumPart = num_proc;
-    memcpy(x, posx, num_proc * sizeof(float));
-    memcpy(y, posy, num_proc * sizeof(float));
-    memcpy(z, posz, num_proc * sizeof(float));
-
-    if (snapshot_h) memcpy(snapshot_h, new_h, num_proc * sizeof(float));
-    free(new_h);
-    free(posx); free(posy); free(posz);
+    /* The destination slab can contain more particles than the input rank. */
+    free(x); free(y); free(z); free(snapshot_h);
+    *x_rows = posx;
+    *y_rows = posy;
+    *z_rows = posz;
+    *h_rows = new_h;
     for (i = 0; i < NTask; i++) free(pid[i]);
     free(pid); free(num_x); free(num_gather);
 

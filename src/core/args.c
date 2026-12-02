@@ -32,6 +32,10 @@ void cli_args_default(cli_args_t *args)
     args->num_ngb     = 32;
     args->sph_eta     = 1.2f;
 
+    args->image_nx    = 1920;
+    args->image_ny    = 1080;
+    args->frame_last  = -1;
+
     /* Hermite snapshot paths — all empty by default.
      * memset above zeroes snap_prev/snap_a/snap_b/snap_next,
      * so hermite_mode() and hermite3_mode() both return 0. */
@@ -113,6 +117,8 @@ typedef enum {
     OPT_LOCK_LEVELS,
     OPT_NO_INPAINT,
     OPT_FAST_SMOOTH,
+    OPT_LAYERS, OPT_IMAGE_SIZE, OPT_DEPTH, OPT_SPIN, OPT_TILT,
+    OPT_LAYER_NGB, OPT_GAS_SUPPORT, OPT_CAMERA, OPT_SPHERE, OPT_FRAMES,
 } option_id_t;
 
 typedef struct {
@@ -155,6 +161,16 @@ static const option_t options[] = {
     {"lock_levels", OPT_LOCK_LEVELS, 1},
     {"no_inpaint", OPT_NO_INPAINT, 1},
     {"fast_smooth", OPT_FAST_SMOOTH, 1},
+    {"layers", OPT_LAYERS, 0},
+    {"image_size", OPT_IMAGE_SIZE, 0},
+    {"depth", OPT_DEPTH, 0},
+    {"spin", OPT_SPIN, 0},
+    {"tilt", OPT_TILT, 0},
+    {"layer_ngb", OPT_LAYER_NGB, 0},
+    {"gas_support", OPT_GAS_SUPPORT, 0},
+    {"camera", OPT_CAMERA, 0},
+    {"sphere", OPT_SPHERE, 0},
+    {"frames", OPT_FRAMES, 0},
     {"colormap", OPT_RENDER, 0},
     {"opacity", OPT_RENDER, 0},
     {"opacity_func", OPT_RENDER, 0},
@@ -179,7 +195,10 @@ static const option_t *find_option(const char *name)
 static void add_particle_type(cli_args_t *args, int type)
 {
     if (type < 0 || type >= (int)(sizeof(int) * CHAR_BIT)) return;
-    if (args->ptype_mask == (1 << 1)) args->ptype_mask = 0;
+    if (!args->ptype_explicit) {
+        args->ptype_mask = 0;
+        args->ptype_explicit = 1;
+    }
     args->ptype_mask |= 1U << type;
 }
 
@@ -275,7 +294,10 @@ static int apply_option(cli_args_t *args, const option_t *option, const char *va
         args->ngrid_z = atoi(value);
         break;
     case OPT_ALL_TYPES:
-        if (enabled) args->ptype_mask = -1;
+        if (enabled) {
+            args->ptype_mask = -1;
+            args->ptype_explicit = 1;
+        }
         break;
     case OPT_GAS:
         if (enabled) add_particle_type(args, 0);
@@ -305,6 +327,42 @@ static int apply_option(cli_args_t *args, const option_t *option, const char *va
         args->fast_smooth = enabled;
         break;
 
+    case OPT_LAYERS:
+        snprintf(args->layers_file, sizeof(args->layers_file), "%s", value);
+        break;
+    case OPT_IMAGE_SIZE:
+        if (sscanf(value, "%d,%d", &args->image_nx, &args->image_ny) != 2) {
+            fprintf(stderr, "image_size expects nx,ny\n");
+            return -1;
+        }
+        break;
+    case OPT_DEPTH:
+        args->depth = atof(value);
+        break;
+    case OPT_SPIN:
+        args->spin = atof(value);
+        break;
+    case OPT_TILT:
+        args->tilt = atof(value);
+        break;
+    case OPT_LAYER_NGB:
+        args->layer_ngb = atoi(value);
+        break;
+    case OPT_GAS_SUPPORT:
+        args->gas_support = atof(value);
+        break;
+    case OPT_CAMERA:
+        snprintf(args->camera_file, sizeof(args->camera_file), "%s", value);
+        break;
+    case OPT_SPHERE:
+        args->sphere = atof(value);
+        break;
+    case OPT_FRAMES:
+        if (sscanf(value, "%d,%d", &args->frame_first, &args->frame_last) != 2) {
+            fprintf(stderr, "frames expects first,last\n");
+            return -1;
+        }
+        break;
     case OPT_RENDER:
         render_config_parse_arg(&args->rcfg, option->name, value);
         break;

@@ -18,6 +18,7 @@
 #include "load_particles.h"
 #include "compute_smoothing.h"
 #include "postprocess.h"
+#include "layers.h"
 
 #ifndef IMAGE_DIMENSIONX
 #define IMAGE_DIMENSIONX 768
@@ -89,8 +90,8 @@ static int prepare_frame_particles(frame_particles_t *frame, const cli_args_t *c
                      particles->snapshot_h, header->BoxSize, particles->count, xc, yc, zc,
                      cfg->lbox, cfg->ptype_mask, &particles->count);
 #ifdef ENABLE_MPI
-    split_across_tasks_as_slabs(particles->x, particles->y, particles->z,
-                                particles->snapshot_h, &particles->count, xc, yc, zc,
+    split_across_tasks_as_slabs(&particles->x, &particles->y, &particles->z,
+                                &particles->snapshot_h, &particles->count, xc, yc, zc,
                                 (float)cfg->lbox, (float)header->BoxSize);
 #endif
     uint64_t selected = particles->count;
@@ -181,6 +182,17 @@ static void print_usage(const char *prog)
         "  [-sph_cache <file>]     Cache smoothing lengths to file\n"
         "  [-fast_smooth]          O(N) grid h estimator vs exact KNN\n"
         "\n"
+        "Layers mode (physical grids for tools/colour_layers.py):\n"
+        "  [-layers <out.hdf5>]    Write mass and temperature/dispersion grids\n"
+        "  [-image_size nx,ny]     Grid size (default 1920,1080); -lbox is the width\n"
+        "  [-depth <val>]          Line-of-sight depth (default lbox)\n"
+        "  [-spin <deg>] [-tilt <deg>]  View rotation about y, then x\n"
+        "  [-layer_ngb <N>]        Neighbours (default 32 stars, 64 others)\n"
+        "  [-gas_support <F>]      Arepo gas kernel radius in cell radii (default 2.5)\n"
+        "  [-camera <file>]        Lines of: frame spin tilt width [lo hi]\n"
+        "  [-frames first,last]    Render only these camera frames\n"
+        "  [-sphere <radius>]      Spherical cut instead of the depth slab\n"
+        "\n"
         "3-D grid:\n"
         "  [-ngrid_z <N>]          Depth of 3-D density grid (default min(width,256))\n",
         prog);
@@ -238,6 +250,15 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    /* Layers mode writes physical grids and exits */
+    if (cfg.layers_file[0]) {
+        int status = render_layers(&cfg);
+#ifdef ENABLE_MPI
+        MPI_Finalize();
+#endif
+        return status;
+    }
+
     /* Load snapshot header */
     struct sim_info header;
     memset(&header, 0, sizeof(header));
@@ -257,7 +278,7 @@ int main(int argc, char *argv[])
     int status = 0;
     int moving = (hermite_mode(&cfg) || hermite3_mode(&cfg)) && cfg.itmax > 1;
     /* Cached lengths describe only one set of positions. */
-    if (moving) cfg.sph_cache[0] = '\0';
+    if (hermite_mode(&cfg) || hermite3_mode(&cfg)) cfg.sph_cache[0] = '\0';
 
     /* ---- Allocate image buffers ---- */
     float *data        = (float *)calloc(IMAGE_DIMENSIONX * IMAGE_DIMENSIONY,

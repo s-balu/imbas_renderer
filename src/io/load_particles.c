@@ -354,7 +354,7 @@ static int read_snapshot(const char *root, int files, uint64_t capacity,
     read_particles_from_hdf5(root, particles->x, particles->y, particles->z,
                              ids, particles->ptype, particles->snapshot_h, files, local_capacity,
                              &particles->count);
-    if (!index || !particles->count) {
+    if (!index) {
         free(ids);
         return 0;
     }
@@ -362,6 +362,10 @@ static int read_snapshot(const char *root, int files, uint64_t capacity,
     if (distribute_particles_by_id(particles, &ids, global_capacity) != 0) {
         free(ids);
         return -1;
+    }
+    if (particles->count == 0) {
+        free(ids);
+        return 0;
     }
     *index = malloc(particles->count * sizeof(**index));
     if (!*index) {
@@ -431,17 +435,31 @@ static float interpolate_pair(float a, float b, float box, hermite_basis_t h)
     return wrap_pos(h.h00*a + h.h10*d + h.h01*(a + d) + h.h11*d, box);
 }
 
-/* Store tangents at snapshot precision before evaluating the cubic. */
-static void interpolate_catmull_axis(float *a, const float *b, float *prev,
-                                    const float *right, float *m1, uint64_t count,
-                                    float box, hermite_basis_t h)
+/*
+ * One coordinate of the cubic Hermite curve from A to B.  Displacements are
+ * taken between neighbouring snapshots (so each can be wrapped periodically)
+ * and the curve is evaluated relative to the position in A.
+ *
+ *   m0 = (xB - xP) / 2   tangent at A   (xB - xA if P is missing)
+ *   m1 = (xN - xA) / 2   tangent at B   (xB - xA if N is missing)
+ */
+static inline float catmull_coord(float a, float b, float p, float n,
+                                  int has_p, int has_n,
+                                  hermite_basis_t h, float box)
 {
-    for (uint64_t i = 0; i < count; i++) {
-        prev[i] = 0.5f * wrap_disp(a[i] - prev[i], 0.5f * box, box);
-        m1[i] = 0.5f * wrap_disp(right[i] - a[i], 0.5f * box, box);
+    float half = 0.5f * box;
+    float dB = wrap_disp(b - a, half, box);
+    float m0 = dB, m1 = dB;
+
+    if (has_p) {
+        float dP = wrap_disp(a - p, half, box);        /* A - P */
+        m0 = 0.5f * (dB + dP);
     }
-    for (uint64_t i = 0; i < count; i++)
-        a[i] = wrap_pos(h.h00*a[i] + h.h10*prev[i] + h.h01*b[i] + h.h11*m1[i], box);
+    if (has_n) {
+        float dN = wrap_disp(n - b, half, box);        /* N - B */
+        m1 = 0.5f * (dB + dN);
+    }
+    return wrap_pos(a + h.h10 * m0 + h.h01 * dB + h.h11 * m1, box);
 }
 
 typedef struct {
@@ -469,24 +487,22 @@ static int interpolate_particles(const cli_args_t *cfg, float box, particle_set_
     if (hermite3_mode(cfg)) {
         if (load_matched_snapshot(cfg->snap_prev, reference, a->count, &inputs->prev) != 0)
             return -1;
-        const particle_set_t *right = &inputs->b;
-        if (cfg->snap_next[0]) {
-            if (load_matched_snapshot(cfg->snap_next, reference, a->count, &inputs->next) != 0)
-                return -1;
-            right = &inputs->next;
+        particle_set_t *next = &inputs->next;
+        if (cfg->snap_next[0] &&
+            load_matched_snapshot(cfg->snap_next, reference, a->count, next) != 0)
+            return -1;
+        const particle_set_t *prev = &inputs->prev, *b = &inputs->b;
+        for (uint64_t i = 0; i < a->count; i++) {
+            if (b->ptype[i] < 0) continue;
+            int has_prev = prev->ptype[i] >= 0;
+            int has_next = next->ptype && next->ptype[i] >= 0;
+            a->x[i] = catmull_coord(a->x[i], b->x[i], prev->x[i],
+                                    has_next ? next->x[i] : 0, has_prev, has_next, h, box);
+            a->y[i] = catmull_coord(a->y[i], b->y[i], prev->y[i],
+                                    has_next ? next->y[i] : 0, has_prev, has_next, h, box);
+            a->z[i] = catmull_coord(a->z[i], b->z[i], prev->z[i],
+                                    has_next ? next->z[i] : 0, has_prev, has_next, h, box);
         }
-        float *scratch = NULL;
-        if (right == &inputs->b && a->count) {
-            scratch = malloc(a->count * sizeof(float));
-            if (!scratch) return -1;
-        }
-        interpolate_catmull_axis(a->x, inputs->b.x, inputs->prev.x, right->x, scratch ? scratch : inputs->next.x,
-                                 a->count, box, h);
-        interpolate_catmull_axis(a->y, inputs->b.y, inputs->prev.y, right->y, scratch ? scratch : inputs->next.y,
-                                 a->count, box, h);
-        interpolate_catmull_axis(a->z, inputs->b.z, inputs->prev.z, right->z, scratch ? scratch : inputs->next.z,
-                                 a->count, box, h);
-        free(scratch);
     } else {
         for (uint64_t i = 0; i < a->count; i++) {
             if (inputs->b.ptype[i] == -1) continue;

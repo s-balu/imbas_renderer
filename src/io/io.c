@@ -130,6 +130,16 @@ void read_hdf5_header(const char *root, struct sim_info *header,
     H5Fclose(file);
 }
 
+/* Give the first remainder ranks one extra row. Use the same partition
+ * when sizing buffers and selecting the HDF5 hyperslab. */
+static uint64_t row_partition(uint64_t rows, uint64_t *first)
+{
+    uint64_t rank = (uint64_t)ThisTask, tasks = (uint64_t)NTask;
+    uint64_t q = rows / tasks, r = rows % tasks;
+    *first = q * rank + (rank < r ? rank : r);
+    return q + (rank < r);
+}
+
 uint64_t read_hdf5_local_count(const char *root, int files)
 {
     uint64_t local_total = 0;
@@ -141,10 +151,8 @@ uint64_t read_hdf5_local_count(const char *root, int files)
         uint64_t total = 0;
         read_hdf5_header(shard_root, &header, &total);
         for (int type = 0; type < header.num_types; type++) {
-            uint64_t count = header.npart[type];
-            uint64_t q = count / (uint64_t)NTask;
-            uint64_t r = count % (uint64_t)NTask;
-            local_total += q + ((uint64_t)ThisTask < r);
+            uint64_t first;
+            local_total += row_partition(header.npart[type], &first);
         }
         sim_info_free(&header);
     }
@@ -193,13 +201,8 @@ void read_particles_from_hdf5(const char *root, float *x, float *y, float *z,
         H5Gclose(header);
 
         for (int type = 0; type < types; type++) {
-            /* Divide before multiplying so large row counts remain representable. */
-            uint64_t q = counts[type] / (uint64_t)NTask;
-            uint64_t r = counts[type] % (uint64_t)NTask;
-            uint64_t rank = (uint64_t)ThisTask;
-            uint64_t first = q * rank + r * rank / NTask;
-            uint64_t end = q * (rank + 1) + r * (rank + 1) / NTask;
-            uint64_t n = end - first;
+            uint64_t first;
+            uint64_t n = row_partition(counts[type], &first);
             if (!n) continue;
 
             uint64_t base = *particles_read;

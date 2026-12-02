@@ -46,7 +46,7 @@ typedef struct {
 /* Rearranges rows of pos[start..start+count) so that rows [start..    */
 /* start+count/2) have dim-coord <= median and rest have >= median.    */
 /* ------------------------------------------------------------------ */
-static void kd_nth_row(float *pos, uint64_t start, uint64_t count, int dim)
+static void kd_nth_row(float *pos, int *idx, uint64_t start, uint64_t count, int dim)
 {
     /* j may become -1 during partitioning. Allocatable float rows fit int64_t. */
     int64_t lo = 0, hi = (int64_t)count - 1, k = (int64_t)(count / 2);
@@ -74,6 +74,11 @@ static void kd_nth_row(float *pos, uint64_t start, uint64_t count, int dim)
                 for (int d = 0; d < KD_NDIM; d++) {
                     float t = ra[d]; ra[d] = rb[d]; rb[d] = t;
                 }
+                if (idx) {
+                    int t = idx[start+i];
+                    idx[start+i] = idx[start+j];
+                    idx[start+j] = t;
+                }
                 i++; j--;
             }
         }
@@ -98,7 +103,7 @@ static void kd_compute_bbox(const float *pos, uint64_t start, uint64_t count,
 /* Iterative build using an explicit stack of (node_idx, start, count) */
 typedef struct { size_t node; uint64_t start; uint64_t count; } build_task_t;
 
-static kd_tree_t *kd_build(float *pos, uint64_t n_pts)
+static kd_tree_t *kd_build_indexed(float *pos, int *idx, uint64_t n_pts)
 {
     if (n_pts == 0 || n_pts > SIZE_MAX / (KD_NDIM * sizeof(float))) return NULL;
     kd_tree_t *tree = (kd_tree_t *)malloc(sizeof(kd_tree_t));
@@ -142,7 +147,7 @@ static kd_tree_t *kd_build(float *pos, uint64_t n_pts)
 
         uint64_t left_cnt = cnt / 2;
         uint64_t right_cnt = cnt - left_cnt;
-        kd_nth_row(pos, s, cnt, best_dim);
+        kd_nth_row(pos, idx, s, cnt, best_dim);
 
         size_t left_ni  = 2*ni + 1;
         size_t right_ni = 2*ni + 2;
@@ -158,6 +163,11 @@ static kd_tree_t *kd_build(float *pos, uint64_t n_pts)
 
     free(stack);
     return tree;
+}
+
+static inline kd_tree_t *kd_build(float *pos, uint64_t n_pts)
+{
+    return kd_build_indexed(pos, NULL, n_pts);
 }
 
 static void kd_free(kd_tree_t *tree)
@@ -216,7 +226,7 @@ static inline float kd_aabb_min_r2(const float *lo, const float *hi,
 /* ------------------------------------------------------------------ */
 #define KD_STACK_SIZE 128   /* depth 18 tree needs at most 36 entries */
 
-static float kd_knn(const kd_tree_t *tree, const float *q,
+static inline float kd_knn(const kd_tree_t *tree, const float *q,
                      int k, float *heap_r2)
 {
     int heap_count = 0;
@@ -284,6 +294,77 @@ static float kd_knn(const kd_tree_t *tree, const float *q,
     }
 
     return (heap_count >= k) ? heap_r2[0] : -1.0f;
+}
+
+/* ------------------------------------------------------------------ */
+/* KNN that also returns which rows were found                          */
+/* ------------------------------------------------------------------ */
+static inline void kd_heap_push_row(float *r2, int *row, int *count, int k,
+                                    float val, int id)
+{
+    int n = *count;
+    if (n < k) {
+        int i = n;
+        (*count)++;
+        while (i > 0) {                       /* sift up */
+            int p = (i-1)>>1;
+            if (r2[p] >= val) break;
+            r2[i] = r2[p]; row[i] = row[p]; i = p;
+        }
+        r2[i] = val; row[i] = id;
+    } else if (val < r2[0]) {
+        int i = 0;
+        while (1) {                           /* sift down */
+            int c = 2*i+1;
+            if (c >= k) break;
+            if (c+1 < k && r2[c+1] > r2[c]) c++;
+            if (r2[c] <= val) break;
+            r2[i] = r2[c]; row[i] = row[c]; i = c;
+        }
+        r2[i] = val; row[i] = id;
+    }
+}
+
+/*
+ * Find the k nearest rows of tree->pos to q (including q itself if it is in
+ * the tree).  rows[] receives row numbers into tree->pos (map them through
+ * the index array passed to kd_build_indexed). The indexed layers path limits
+ * n_pts to INT_MAX. Returns the number found, with the largest squared
+ * distance in heap_r2[0].
+ */
+static inline int kd_knn_rows(const kd_tree_t *tree, const float *q, int k,
+                              float *heap_r2, int *rows)
+{
+    int found = 0;
+    size_t stack[KD_STACK_SIZE];
+    int sp = 0;
+    stack[sp++] = 0;
+
+    while (sp > 0) {
+        size_t ni = stack[--sp];
+        const kd_node_t *node = &tree->nodes[ni];
+        if (found == k &&
+            kd_aabb_min_r2(node->lo, node->hi, q) >= heap_r2[0]) continue;
+
+        if (node->count <= KD_LEAF_SIZE) {
+            const float *p = tree->pos + (size_t)node->start * KD_NDIM;
+            for (uint64_t i = 0; i < node->count; i++, p += KD_NDIM) {
+                float r2 = 0.0f;
+                for (int d = 0; d < KD_NDIM; d++) {
+                    float diff = q[d] - p[d]; r2 += diff*diff;
+                }
+                kd_heap_push_row(heap_r2, rows, &found, k, r2, (int)(node->start + i));
+            }
+        } else {
+            /* Internal nodes always have two children: visit the nearer first */
+            size_t left = 2*ni + 1, right = 2*ni + 2;
+            float dl = kd_aabb_min_r2(tree->nodes[left ].lo, tree->nodes[left ].hi, q);
+            float dr = kd_aabb_min_r2(tree->nodes[right].lo, tree->nodes[right].hi, q);
+            if (dl <= dr) { stack[sp++] = right; stack[sp++] = left;  }
+            else          { stack[sp++] = left;  stack[sp++] = right; }
+        }
+    }
+    return found;
 }
 
 #endif /* FLAT_KD_TREE_H */
