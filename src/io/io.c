@@ -130,6 +130,27 @@ void read_hdf5_header(const char *root, struct sim_info *header,
     H5Fclose(file);
 }
 
+uint64_t read_hdf5_local_count(const char *root, int files)
+{
+    uint64_t local_total = 0;
+    for (int part = 0; part < files; part++) {
+        char shard_root[1024];
+        if (files > 1) snprintf(shard_root, sizeof(shard_root), "%s.%d", root, part);
+        else snprintf(shard_root, sizeof(shard_root), "%s", root);
+        struct sim_info header = {0};
+        uint64_t total = 0;
+        read_hdf5_header(shard_root, &header, &total);
+        for (int type = 0; type < header.num_types; type++) {
+            uint64_t count = header.npart[type];
+            uint64_t q = count / (uint64_t)NTask;
+            uint64_t r = count % (uint64_t)NTask;
+            local_total += q + ((uint64_t)ThisTask < r);
+        }
+        sim_info_free(&header);
+    }
+    return local_total;
+}
+
 /* Read this rank's rows from Coordinates (N x 3) or ParticleIDs (N). */
 static void read_dataset_rows(hid_t group, const char *name, hid_t type,
                               int rank, hsize_t rows, hsize_t first, hsize_t count,

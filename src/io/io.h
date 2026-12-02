@@ -30,6 +30,7 @@ void       ngb_buf_free(ngb_buf_t *buf);
 
 void read_hdf5_header(const char *root, struct sim_info *header,
                       uint64_t *NumPart);
+uint64_t read_hdf5_local_count(const char *root, int files);
 
 void read_particles_from_hdf5(const char *filename,
                               float *x, float *y, float *z,

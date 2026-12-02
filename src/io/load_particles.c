@@ -9,6 +9,9 @@
 #include "args.h"
 #include "io.h"
 #include "globals.h"   /* ThisTask */
+#ifdef ENABLE_MPI
+#include <mpi.h>
+#endif
 
 
 /* Wrap position into [0, L) */
@@ -194,26 +197,172 @@ static int allocate_particles(particle_set_t *particles, uint64_t capacity)
     return 0;
 }
 
+static int resize_particles(particle_set_t *particles, uint64_t capacity)
+{
+    particle_set_t resized = {0};
+    if (allocate_particles(&resized, capacity) != 0) return -1;
+    resized.count = particles->count;
+    memcpy(resized.x, particles->x, particles->count * sizeof(float));
+    memcpy(resized.y, particles->y, particles->count * sizeof(float));
+    memcpy(resized.z, particles->z, particles->count * sizeof(float));
+    memcpy(resized.ptype, particles->ptype, particles->count * sizeof(int));
+    if (resized.snapshot_h)
+        memcpy(resized.snapshot_h, particles->snapshot_h, particles->count * sizeof(float));
+    free_particles(particles);
+    *particles = resized;
+    return 0;
+}
+
+static void free_exchange_metadata(int *send_counts, int *recv_counts,
+                                   int *send_offsets, int *recv_offsets)
+{
+    free(send_counts);
+    free(recv_counts);
+    free(send_offsets);
+    free(recv_offsets);
+}
+
+static int distribute_particles_by_id(particle_set_t *particles, uint64_t **ids,
+                                      uint64_t capacity)
+{
+#ifdef ENABLE_MPI
+    typedef struct {
+        uint64_t id;
+        float x, y, z, h;
+        int ptype;
+    } particle_record_t;
+
+    int *send_counts = calloc(NTask, sizeof(int));
+    int *recv_counts = calloc(NTask, sizeof(int));
+    int *send_offsets = calloc(NTask, sizeof(int));
+    int *recv_offsets = calloc(NTask, sizeof(int));
+    if (!send_counts || !recv_counts || !send_offsets || !recv_offsets) {
+        free_exchange_metadata(send_counts, recv_counts, send_offsets, recv_offsets);
+        return -1;
+    }
+
+    for (uint64_t i = 0; i < particles->count; i++)
+        send_counts[(*ids)[i] % (uint64_t)NTask]++;
+    MPI_Alltoall(send_counts, 1, MPI_INT, recv_counts, 1, MPI_INT, MPI_COMM_WORLD);
+
+    uint64_t total = 0;
+    for (int rank = 0; rank < NTask; rank++) {
+        send_offsets[rank] = rank ? send_offsets[rank - 1] + send_counts[rank - 1] : 0;
+        recv_offsets[rank] = rank ? recv_offsets[rank - 1] + recv_counts[rank - 1] : 0;
+        total += (uint64_t)recv_counts[rank];
+        if (total > capacity || send_offsets[rank] > INT_MAX - send_counts[rank] ||
+            recv_offsets[rank] > INT_MAX - recv_counts[rank]) {
+            free_exchange_metadata(send_counts, recv_counts, send_offsets, recv_offsets);
+            return -1;
+        }
+    }
+
+    particle_record_t *send = malloc((particles->count ? particles->count : 1) * sizeof(*send));
+    particle_record_t *recv = malloc((total ? total : 1) * sizeof(*recv));
+    int *cursor = malloc((size_t)NTask * sizeof(int));
+    if (!send || !recv || !cursor) {
+        free(send); free(recv); free(cursor);
+        free_exchange_metadata(send_counts, recv_counts, send_offsets, recv_offsets);
+        return -1;
+    }
+    memcpy(cursor, send_offsets, (size_t)NTask * sizeof(int));
+    for (uint64_t i = 0; i < particles->count; i++) {
+        int owner = (int)((*ids)[i] % (uint64_t)NTask);
+        send[cursor[owner]++] = (particle_record_t){
+            (*ids)[i], particles->x[i], particles->y[i], particles->z[i],
+            particles->snapshot_h ? particles->snapshot_h[i] : 0, particles->ptype[i]
+        };
+    }
+    free(cursor);
+
+    int *send_bytes = malloc((size_t)NTask * sizeof(int));
+    int *recv_bytes = malloc((size_t)NTask * sizeof(int));
+    int *send_byte_offsets = malloc((size_t)NTask * sizeof(int));
+    int *recv_byte_offsets = malloc((size_t)NTask * sizeof(int));
+    if (!send_bytes || !recv_bytes || !send_byte_offsets || !recv_byte_offsets) {
+        free(send); free(recv); free(send_bytes); free(recv_bytes);
+        free(send_byte_offsets); free(recv_byte_offsets);
+        free_exchange_metadata(send_counts, recv_counts, send_offsets, recv_offsets);
+        return -1;
+    }
+    for (int rank = 0; rank < NTask; rank++) {
+        if (send_counts[rank] > INT_MAX / (int)sizeof(*send) ||
+            recv_counts[rank] > INT_MAX / (int)sizeof(*recv)) {
+            free(send); free(recv); free(send_bytes); free(recv_bytes);
+            free(send_byte_offsets); free(recv_byte_offsets);
+            free_exchange_metadata(send_counts, recv_counts, send_offsets, recv_offsets);
+            return -1;
+        }
+        send_bytes[rank] = send_counts[rank] * (int)sizeof(*send);
+        recv_bytes[rank] = recv_counts[rank] * (int)sizeof(*recv);
+        send_byte_offsets[rank] = send_offsets[rank] * (int)sizeof(*send);
+        recv_byte_offsets[rank] = recv_offsets[rank] * (int)sizeof(*recv);
+    }
+    MPI_Alltoallv(send, send_bytes, send_byte_offsets, MPI_BYTE,
+                  recv, recv_bytes, recv_byte_offsets, MPI_BYTE, MPI_COMM_WORLD);
+    particle_set_t redistributed = {0};
+    if (allocate_particles(&redistributed, total) != 0) {
+        free(send); free(recv); free(send_bytes); free(recv_bytes);
+        free(send_byte_offsets); free(recv_byte_offsets);
+        free_exchange_metadata(send_counts, recv_counts, send_offsets, recv_offsets);
+        return -1;
+    }
+    uint64_t *redistributed_ids = malloc((total ? total : 1) * sizeof(*redistributed_ids));
+    if (!redistributed_ids) {
+        free_particles(&redistributed);
+        free(send); free(recv); free(send_bytes); free(recv_bytes);
+        free(send_byte_offsets); free(recv_byte_offsets);
+        free_exchange_metadata(send_counts, recv_counts, send_offsets, recv_offsets);
+        return -1;
+    }
+    redistributed.count = total;
+    for (uint64_t i = 0; i < total; i++) {
+        redistributed_ids[i] = recv[i].id;
+        redistributed.x[i] = recv[i].x; redistributed.y[i] = recv[i].y;
+        redistributed.z[i] = recv[i].z; redistributed.ptype[i] = recv[i].ptype;
+        if (redistributed.snapshot_h) redistributed.snapshot_h[i] = recv[i].h;
+    }
+    free_particles(particles);
+    *particles = redistributed;
+    free(*ids);
+    *ids = redistributed_ids;
+    free(send); free(recv); free(send_bytes); free(recv_bytes);
+    free(send_byte_offsets); free(recv_byte_offsets);
+    free_exchange_metadata(send_counts, recv_counts, send_offsets, recv_offsets);
+    return 0;
+#else
+    (void)particles; (void)ids; (void)capacity;
+    return 0;
+#endif
+}
+
 /* Positions stay in file order. Only the optional ID index is sorted. */
 static int read_snapshot(const char *root, int files, uint64_t capacity,
                          particle_set_t *particles, id_index_t **index)
 {
-    if (capacity > SIZE_MAX / sizeof(id_index_t) ||
-        allocate_particles(particles, capacity) != 0)
+    uint64_t global_capacity = capacity;
+    uint64_t local_capacity = read_hdf5_local_count(root, files);
+    if (local_capacity > SIZE_MAX / sizeof(id_index_t) ||
+        allocate_particles(particles, local_capacity) != 0)
         return -1;
 
     uint64_t *ids = NULL;
     if (index) {
-        ids = malloc((capacity ? capacity : 1) * sizeof(*ids));
+        ids = malloc((local_capacity ? local_capacity : 1) * sizeof(*ids));
         if (!ids) return -1;
     }
     read_particles_from_hdf5(root, particles->x, particles->y, particles->z,
-                             ids, particles->ptype, particles->snapshot_h, files, capacity, &particles->count);
+                             ids, particles->ptype, particles->snapshot_h, files, local_capacity,
+                             &particles->count);
     if (!index || !particles->count) {
         free(ids);
         return 0;
     }
 
+    if (distribute_particles_by_id(particles, &ids, global_capacity) != 0) {
+        free(ids);
+        return -1;
+    }
     *index = malloc(particles->count * sizeof(**index));
     if (!*index) {
         free(ids);
